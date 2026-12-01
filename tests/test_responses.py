@@ -37,11 +37,11 @@ def usage(inp=1000, out=50, cached=0):
     return {"input_tokens": inp, "input_tokens_details": {"cached_tokens": cached}, "output_tokens": out}
 
 
-def sse(*items, status="completed", reason=None, u=None, deltas=(), end=True):
+def sse(*items, status="completed", reason=None, u=None, deltas=(), end=True, extra=None, kind="output_text"):
     """One streamed response, as lines: text deltas, then the final response holding `items`."""
     final = {"id": "resp_1", "model": MODEL, "status": status, "output": list(items), "usage": u or usage(),
-             "incomplete_details": {"reason": reason} if reason else None}
-    events = [{"type": "response.created"}] + [{"type": "response.output_text.delta", "delta": d} for d in deltas]
+             "incomplete_details": {"reason": reason} if reason else None, **(extra or {})}
+    events = [{"type": "response.created"}] + [{"type": f"response.{kind}.delta", "delta": d} for d in deltas]
     events += [{"type": f"response.{status}", "response": final}] if end else []
     return [line.encode() for e in events for line in (f"event: {e['type']}\n", f"data: {json.dumps(e)}\n", "\n")]
 
@@ -78,9 +78,23 @@ def http(monkeypatch):
     return state
 
 
+class Shown(QuietUI):
+    def __init__(self):
+        super().__init__()
+        self.shown = []
+
+    def text(self, s):
+        self.shown.append(s)
+
+
+def unverified():
+    return urllib.error.HTTPError("u", 400, "bad", {}, io.BytesIO(
+        b'{"error": {"message": "Your organization must be verified to generate reasoning summaries."}}'))
+
+
 def gpt(ws, http, script, session=None):
     http["script"] = list(script)
-    ui = QuietUI()
+    ui = Shown()
     return Agent(str(ws), session or Session.create(str(ws)), ui, Approver(auto=True), model=MODEL), ui
 
 
@@ -125,6 +139,18 @@ def test_usage_cost_and_web_search(ws, http):
     assert agent.last_context == 11_000
     # the search call stays in the transcript, to go back with the reasoning around it
     assert agent.messages[1]["content"][0]["item"] == search
+
+
+def test_searches_are_counted_as_the_provider_bills_them(ws, http):
+    search = {"id": "ws_1", "type": "web_search_call", "status": "completed", "action": {"type": "search", "query": "x"}}
+    page = {"id": "ws_2", "type": "web_search_call", "status": "completed", "action": {"type": "open_page", "url": "u"}}
+    openai = sse(search, page, msg("a"), extra={"tool_usage": {"web_search": {"num_requests": 1}}})  # page opens are free
+    xai = sse(search, page, msg("b"), u={**usage(), "server_side_tool_usage_details": {"web_search_calls": 2}})
+    agent, _ = gpt(ws, http, [openai, xai])
+    agent.turn("one")
+    assert agent.cost == pytest.approx(0.0025 + 0.01)  # 1,000 in and 50 out at $2 and $10 a million, one search
+    agent.turn("two")
+    assert agent.cost == pytest.approx(0.0125 + 0.0025 + 0.02)
 
 
 def test_cut_off_call_is_answered_and_the_model_told(ws, http):
@@ -189,18 +215,18 @@ def test_compaction_asks_the_model_for_a_summary(ws, http):
     assert "SUMMARY: said one" in agent.messages[0]["content"]
 
 
-def test_a_tool_call_instead_of_a_summary_keeps_the_history(ws, http):
-    agent, ui = gpt(ws, http, [sse(msg("one")), sse(msg("I'll look first."), call("find", {"pattern": "*"}))])
+@pytest.mark.parametrize("answer, why", [(sse(msg("I'll look first."), call("find", {"pattern": "*"})), "tool_use"),
+                                         (sse(msg("SUMMARY: half of it"), status="incomplete"), "max_tokens")])
+def test_a_reply_that_is_no_summary_keeps_the_history(ws, http, answer, why):
+    agent, ui = gpt(ws, http, [sse(msg("one")), answer])
     agent.turn("hi")
     before = list(agent.messages)
     assert not agent.compact()
-    assert agent.messages == before and "no summary came back (tool_use)" in ui.warnings[-1]
+    assert agent.messages == before and f"no summary came back ({why})" in ui.warnings[-1]
 
 
 def test_unverified_organization_gets_no_summaries(ws, http):
-    nope = urllib.error.HTTPError("u", 400, "bad", {}, io.BytesIO(
-        b'{"error": {"message": "Your organization must be verified to generate reasoning summaries."}}'))
-    agent, _ = gpt(ws, http, [nope, sse(msg("one")), sse(msg("two"))])
+    agent, _ = gpt(ws, http, [unverified(), sse(msg("one")), sse(msg("two"))])
     assert agent.turn("hi") == "end_turn" and agent.turn("again") == "end_turn"
     first, retried, later = http["bodies"]
     assert first["reasoning"] == {"summary": "auto", "effort": "high"}
@@ -208,11 +234,19 @@ def test_unverified_organization_gets_no_summaries(ws, http):
     assert retried["include"] == ["reasoning.encrypted_content"]
 
 
+def test_summaries_are_dropped_even_after_two_busy_replies(ws, http):
+    def busy(code):
+        return urllib.error.HTTPError("u", code, "busy", {}, io.BytesIO(b"{}"))
+    agent, _ = gpt(ws, http, [busy(429), busy(503), unverified(), sse(msg("one"))])
+    assert agent.turn("hi") == "end_turn" and len(http["bodies"]) == 4
+
+
 def test_a_refusal_stops_the_turn(ws, http):
     refused = {"id": "msg_1", "type": "message", "role": "assistant", "status": "completed",
                "content": [{"type": "refusal", "refusal": "I can't help with that."}]}
-    agent, _ = gpt(ws, http, [sse(refused)])
+    agent, ui = gpt(ws, http, [sse(refused, deltas=["I can't ", "help with that."], kind="refusal")])
     assert agent.turn("do something bad") == "refusal"
+    assert "".join(ui.shown) == "I can't help with that."  # the person sees why
     assert agent.messages[-1]["content"] == [{"type": "text", "text": "(declined)"}]
 
 

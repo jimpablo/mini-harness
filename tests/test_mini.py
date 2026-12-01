@@ -281,6 +281,15 @@ def test_edit_rejects_ambiguous_match(ws):
     assert (ws / "f.txt").read_text() == "b b"
 
 
+def test_edit_refuses_a_replace_all_that_is_not_a_boolean(ws):
+    tools = LocalTools(str(ws), Approver(auto=True))
+    (ws / "f.txt").write_text("a a")
+    tools.read("f.txt")
+    with pytest.raises(ToolError, match="true or false"):
+        tools.edit("f.txt", "a", "b", replace_all="false")  # a type slip on a provider that doesn't enforce schemas
+    assert (ws / "f.txt").read_text() == "a a"
+
+
 def test_write_will_not_clobber_unread_file(ws):
     tools = LocalTools(str(ws), Approver(auto=True))
     (ws / "f.txt").write_text("keep")
@@ -342,11 +351,13 @@ def test_skills_are_listed_in_system_prompt(ws):
 
 def test_mcp_stdio_server_round_trip(ws):
     server = Path(__file__).with_name("echo_server.py")
-    (ws / "mcp.json").write_text(json.dumps({"mcpServers": {"echo": {"command": sys.executable, "args": [str(server)]}}}))
+    echo = {"command": sys.executable, "args": [str(server)]}
+    (ws / "mcp.json").write_text(json.dumps({"mcpServers": {"echo": echo, "e" * 70: echo}}))
     hub = MCPHub(str(ws))
     try:
         assert hub.errors == []
         assert "mcp__echo__shout" in hub.tools
+        assert max(len(n) for n in hub.tools) == 64  # OpenAI refuses longer names
         out, err = hub.call("mcp__echo__shout", {"text": "hi"})
         assert out == "HI" and not err
     finally:
@@ -964,7 +975,7 @@ def judge_reply(monkeypatch, verdict=None, confidence=1.0, error=None):
         if error:
             raise error
         return Resp()
-    monkeypatch.setattr("urllib.request.urlopen", urlopen)
+    monkeypatch.setattr(loop.responses.opener, "open", urlopen)  # the opener that never follows a redirect
     return sent
 
 
@@ -1309,6 +1320,16 @@ def test_find_skips_an_unreadable_file_and_keeps_the_rest(ws):
         assert LocalTools(str(ws), Approver(interactive=False)).find(contains="hit") == "open.txt:1: hit"
     finally:
         (ws / "locked.txt").chmod(0o644)
+
+
+def test_find_does_not_search_a_link_to_a_file_outside(ws, tmp_path):
+    (tmp_path / "private.txt").write_text("TOKEN=private\n")
+    try:
+        (ws / "notes.txt").symlink_to(tmp_path / "private.txt")
+    except OSError:  # Windows without Developer Mode can't create symlinks
+        pytest.skip("symlinks not available")
+    (ws / "ok.txt").write_text("TOKEN=public\n")
+    assert LocalTools(str(ws), Approver(interactive=False)).find(contains="TOKEN") == "ok.txt:1: TOKEN=public"
 
 
 def test_find_survives_a_broken_symlink(ws):

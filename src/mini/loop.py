@@ -329,7 +329,7 @@ class Agent:
             "verdict": JUDGE}}).encode(), {"Content-Type": "application/json",
                                           "Authorization": f"Bearer {os.environ.get('OPENROUTER_API_KEY', '')}"})
         try:
-            with urllib.request.urlopen(req, timeout=20) as r:
+            with responses.opener.open(req, timeout=20) as r:  # a redirect would carry the key to another host
                 out = json.loads(r.read())
             v, cost = out["answers"]["verdict"], n(out.get("usage", {}).get("cost"))
             self.cost += cost

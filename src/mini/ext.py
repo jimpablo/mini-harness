@@ -90,7 +90,7 @@ class MCPHub:
                 if ready.done():  # startup already timed out; don't register late tools
                     return
                 for t in listed:
-                    api = f"mcp__{safe_name(name)}__{safe_name(t.name)}"[:128]
+                    api = f"mcp__{safe_name(name)}__{safe_name(t.name)}"[:64]  # OpenAI's limit (Anthropic's: 128)
                     if api in self.tools:  # duplicate names would make every request fail
                         self.errors.append(f"{name}: skipped {t.name} (name clash with {api})")
                         continue

@@ -460,6 +460,8 @@ class LocalTools:
         return f"Wrote {len(content.splitlines())} lines to {p}"
 
     def edit(self, path: str, old: str, new: str, replace_all: bool = False) -> str:
+        if not isinstance(replace_all, bool):  # schemas aren't enforced on every provider: "false" would be true
+            raise ToolError(f"replace_all must be true or false, not {replace_all!r}.")
         p = self._path(path)
         if p not in self.seen:
             raise ToolError("Read the file with the read tool before editing it (bash output doesn't count).")
@@ -504,11 +506,11 @@ class LocalTools:
             dirs[:] = sorted(x for x in dirs if not x.startswith(".") and x not in ("node_modules", "__pycache__"))
             for p in (Path(d, f) for f in sorted(fnmatch.filter(files, name))):
                 shown = (os.path.relpath(p, self.cwd) if self.cwd in p.parents else str(p)).replace(os.sep, "/").replace("\n", "\\n")
-                if rx and p != root and self._private(p):  # names are listed; secrets' contents aren't searched
-                    continue
-                try:
+                try:  # names are listed; secrets' contents aren't searched, nor what a link outside the project points at
+                    if rx and p != root and (self._private(p) or self._private(p.resolve())):
+                        continue
                     text = p.read_text(encoding="utf-8", errors="replace") if rx and p.is_file() and p.stat().st_size < 5_000_000 else ""
-                except OSError:  # unreadable: skip it, keep the rest
+                except (OSError, RuntimeError):  # unreadable, or a link loop (3.12 raises RuntimeError): skip it
                     continue
                 if not rx or "\0" not in text[:8000]:  # skip binaries
                     new = [f"{shown}:{i}: {x[:300]}" for i, x in enumerate(text.splitlines(), 1)

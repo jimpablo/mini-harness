@@ -79,17 +79,19 @@ def to_message(r, model) -> BetaMessage:
             blocks.append({"type": "thinking", "signature": "", "item": it,
                            "thinking": "\n\n".join(s.get("text", "") for s in it.get("summary") or [])})
     refused = any(p.get("type") == "refusal" for b in blocks if b["type"] == "text" for p in b["item"].get("content") or [])
-    if r.get("status") == "incomplete":
-        stop = STOP.get((r.get("incomplete_details") or {}).get("reason"), "end_turn")
+    if r.get("status") == "incomplete":  # an unknown reason is still unfinished: never a summary or a final answer
+        stop = STOP.get((r.get("incomplete_details") or {}).get("reason"), "max_tokens")
     else:
         stop = "refusal" if refused else "tool_use" if any(b["type"] == "tool_use" for b in blocks) else "end_turn"
     u = r.get("usage") or {}
+    billed = ((r.get("tool_usage") or {}).get("web_search") or {}).get(  # OpenAI: searches, not page opens
+        "num_requests", (u.get("server_side_tool_usage_details") or {}).get("web_search_calls"))  # xAI
     cached = u.get("input_tokens_details") or {}
     read, wrote = cached.get("cached_tokens") or 0, cached.get("cache_write_tokens") or 0
     usage = {"input_tokens": (u.get("input_tokens") or 0) - read - wrote,  # OpenAI counts cached tokens in input
              "output_tokens": u.get("output_tokens") or 0, "cache_read_input_tokens": read,
-             "cache_creation_input_tokens": wrote, "server_tool_use": {"web_search_requests": sum(
-                 b["item"].get("type") == "web_search_call" for b in blocks)}}
+             "cache_creation_input_tokens": wrote, "server_tool_use": {"web_search_requests": billed if billed is not None
+                 else sum(b["item"].get("type") == "web_search_call" for b in blocks)}}
     # construct, not validate: the blocks carry the extra "item", and usage lacks Claude-only fields
     return BetaMessage.construct(id=r.get("id", ""), type="message", role="assistant", model=r.get("model") or model,
                                  content=blocks, stop_reason=stop, stop_sequence=None, usage=usage)
@@ -127,7 +129,7 @@ class Stream:
                     continue
                 ev = json.loads(data)
                 t = ev.get("type", "")
-                if t == "response.output_text.delta":
+                if t in ("response.output_text.delta", "response.refusal.delta"):  # a refusal is shown as it comes
                     yield SimpleNamespace(type="content_block_delta", delta=SimpleNamespace(type="text_delta", text=ev["delta"]))
                 elif t == "response.reasoning_summary_text.delta":
                     yield SimpleNamespace(type="content_block_delta",
@@ -183,7 +185,7 @@ class Client:
                 detail = e.read().decode(errors="replace")[:2000]
                 if e.code == 400 and "summar" in detail.lower() and body["reasoning"].pop("summary", None):
                     self.summaries = False  # this request and the rest go without; the reasoning itself still returns
-                    continue
+                    return self.send(body)  # with the retries it had: the summary can be dropped only once
                 if not wait or not (e.code == 429 or e.code >= 500):
                     raise RuntimeError(f"HTTP {e.code} from {self.base_url}: {detail}") from None
                 after = e.headers.get("retry-after", "")

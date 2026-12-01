@@ -70,7 +70,8 @@ def main():
                 model = None if h == "claude" else "deepseek-flash" if h == "mini-deepseek" else args.model
                 res = run_claude(task, work, env) if h == "claude" else run_mini(task, work, env, model)
                 secs = round(time.time() - t0, 1)
-                ok = subprocess.run(task["check"], shell=True, cwd=work, env=env, capture_output=True).returncode == 0
+                finished = not res.get("error") and (h == "claude" or res.get("status") in ("end_turn", "done"))
+                ok = finished and subprocess.run(task["check"], shell=True, cwd=work, env=env, capture_output=True).returncode == 0
                 row = {"task": task["id"], "harness": h, **({"model": model} if model else {}), "run": n, "passed": ok, "seconds": secs, **res,
                        "workdir": str(work)}
                 print(json.dumps(row), flush=True)
