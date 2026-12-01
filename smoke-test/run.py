@@ -1,11 +1,13 @@
 """Smoke test: run each task in a fresh copy of its folder, in mini and in Claude Code, and record the results.
 
 Usage: uv run python smoke-test/run.py [--harness mini|mini-deepseek|claude|both] [--model M] [--runs N] [--only id,id]
+                                       [--mini-args "--base-url URL --api chat --key-env VAR"]
 Writes one JSON line per run to smoke-test/results.jsonl.
 """
 import argparse
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -17,8 +19,8 @@ ROOT = Path(__file__).parent
 VENV_BIN = str(Path(sys.executable).parent)  # so python3 in tasks has pytest
 
 
-def run_mini(task, work, env, model=None):
-    cmd = ["mini", "--json"] + (["--model", model] if model else [])
+def run_mini(task, work, env, model=None, extra=()):
+    cmd = ["mini", "--json"] + (["--model", model] if model else []) + list(extra)
     for a in task["allow"]:
         cmd += ["--allow", a]
     if task.get("goal"):
@@ -54,6 +56,7 @@ def main():
     ap.add_argument("--model", help="mini's model (default: models.json's main; mini-deepseek: deepseek-flash)")
     ap.add_argument("--runs", type=int, default=1)
     ap.add_argument("--only")
+    ap.add_argument("--mini-args", default="", help="more flags for mini, e.g. a model's endpoint: --base-url ... --api chat")
     args = ap.parse_args()
     tasks = json.loads((ROOT / "tasks.json").read_text())
     if args.only:
@@ -68,11 +71,12 @@ def main():
                        "MINI_HOME": str(ROOT / ".runs" / "home"), **task.get("env", {})}
                 t0 = time.time()
                 model = None if h == "claude" else "deepseek-flash" if h == "mini-deepseek" else args.model
-                res = run_claude(task, work, env) if h == "claude" else run_mini(task, work, env, model)
+                res = run_claude(task, work, env) if h == "claude" else run_mini(task, work, env, model, shlex.split(args.mini_args))
                 secs = round(time.time() - t0, 1)
                 finished = not res.get("error") and (h == "claude" or res.get("status") in ("end_turn", "done"))
                 ok = finished and subprocess.run(task["check"], shell=True, cwd=work, env=env, capture_output=True).returncode == 0
-                row = {"task": task["id"], "harness": h, **({"model": model} if model else {}), "run": n, "passed": ok, "seconds": secs, **res,
+                row = {"task": task["id"], "harness": h, **({"model": model} if model else {}),
+               **({"mini_args": args.mini_args} if args.mini_args and h != "claude" else {}), "run": n, "passed": ok, "seconds": secs, **res,
                        "workdir": str(work)}
                 print(json.dumps(row), flush=True)
                 with (ROOT / "results.jsonl").open("a") as f:

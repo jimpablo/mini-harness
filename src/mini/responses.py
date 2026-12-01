@@ -157,13 +157,15 @@ opener = urllib.request.build_opener(NoRedirect)
 
 class Client:
     """Stands in for anthropic.Anthropic: the loop calls client.beta.messages.stream() and .create()."""
-    def __init__(self, base_url, api_key):
+    path, stream_class = "/responses", Stream
+
+    def __init__(self, base_url, api_key=None):  # no key: a local server that needs none
         self.base_url, self.api_key = base_url.rstrip("/"), api_key
         self.summaries = True  # reasoning summaries; OpenAI refuses them to an organization it hasn't verified
         self.beta = SimpleNamespace(messages=self)
 
     def stream(self, **kw):
-        return Stream(self, kw)
+        return self.stream_class(self, kw)
 
     def create(self, **kw):
         with self.stream(**kw) as s:
@@ -177,13 +179,13 @@ class Client:
     def send(self, body):
         """Like the Anthropic SDK, try twice more when the server is busy or failing, then give up."""
         for wait in (2, 8, 0):
-            req = urllib.request.Request(self.base_url + "/responses", json.dumps(body).encode(), {
-                "Content-Type": "application/json", "Authorization": f"Bearer {self.api_key}"})
+            req = urllib.request.Request(self.base_url + self.path, json.dumps(body).encode(), {
+                "Content-Type": "application/json", **({"Authorization": f"Bearer {self.api_key}"} if self.api_key else {})})
             try:
                 return opener.open(req, timeout=600)
             except urllib.error.HTTPError as e:  # before OSError: it is one
                 detail = e.read().decode(errors="replace")[:2000]
-                if e.code == 400 and "summar" in detail.lower() and body["reasoning"].pop("summary", None):
+                if e.code == 400 and "summar" in detail.lower() and body.get("reasoning", {}).pop("summary", None):
                     self.summaries = False  # this request and the rest go without; the reasoning itself still returns
                     return self.send(body)  # with the retries it had: the summary can be dropped only once
                 if not wait or not (e.code == 429 or e.code >= 500):

@@ -903,13 +903,14 @@ def test_deepseek_prices_and_search(ws, monkeypatch):
     monkeypatch.setattr(time, "time", lambda: PEAK)
     u = {**usage(inp=1_000_000, out=1_000_000), "server_tool_use": {"web_search_requests": 4, "web_fetch_requests": 0}}
     agent, _, _ = ds(ws, [reply(text("x"), model="deepseek-flash", u=u)])
-    agent.turn("hi")
-    assert agent.cost == pytest.approx(0.30 + 1.20 + 4 * 0.00075)
+    agent.turn("hi")  # since 2026-11-18 DeepSeek bills a search only as the tokens it adds (its pricing page)
+    assert agent.cost == pytest.approx(0.30 + 1.20) and any(x.get("name") == "web_search" for x in agent.tools)
 
 
 @pytest.mark.parametrize("now, share", [(PEAK, 1.0), (PEAK + 3 * 3600, 0.5), (WEEKEND, 0.5)])
 def test_deepseek_off_peak_halves_tokens_not_search(ws, monkeypatch, now, share):
     monkeypatch.setattr(time, "time", lambda: now)
+    monkeypatch.setitem(loop.MODELS, "deepseek-*", {**loop.MODELS["deepseek-*"], "search": 0.00075})  # its old price
     u = {**usage(inp=1_000_000, out=1_000_000), "server_tool_use": {"web_search_requests": 4, "web_fetch_requests": 0}}
     agent, _, _ = ds(ws, [reply(text("x"), model="deepseek-flash", u=u)])
     agent.turn("hi")
@@ -1782,6 +1783,7 @@ def test_headless_goal_exit_code_says_whether_it_was_done(ws, monkeypatch):
 
     class Stub:
         effort, efforts, model, cost, judge = "high", ("high",), "m", 0.0, None
+        unpriced = False
         session = type("S", (), {"id": "s"})()
         def __init__(self, *a, **kw): pass
         def final_text(self): return ""
@@ -2233,6 +2235,7 @@ def test_a_refused_headless_run_exits_non_zero(ws, monkeypatch):
 
     class Stub:
         effort, efforts, model, cost, judge = "high", ("high",), "m", 0.0, None
+        unpriced = False
         session = type("S", (), {"id": "s"})()
         def __init__(self, *a, **kw): pass
         def final_text(self): return ""
@@ -2374,3 +2377,98 @@ def test_deepseek_peak_hours_at_their_boundaries(monkeypatch, utc, share):
     monkeypatch.setattr(time, "time", lambda: calendar.timegm(time.strptime(utc, "%Y-%m-%d %H:%M")))
     assert loop.rate(loop.model_config("deepseek-flash")) == share  # Fri 6 Nov; Sun 8 Nov; Mon 9 Nov
     assert loop.rate({"prices": {}}) == 1.0  # no peak_utc: always the list price
+
+
+# --- 1.2.0: model families, an endpoint from the command line, unknown prices ---------------------------------------
+
+def test_a_new_model_of_a_known_family_needs_no_entry(ws):
+    cfg = loop.model_config("gpt-7")
+    assert cfg["base_url"] == "https://api.openai.com/v1" and cfg["api"] == "responses" and cfg["key"] == "OPENAI_API_KEY"
+    assert "prices" not in cfg and loop.other("gpt-7") and loop.model_config("gpt-6.2-sol")["prices"]["input"] == 2
+    agent, client, _ = make(ws, [reply(text("x"), model="gpt-7")], model="gpt-7")
+    agent.turn("hi")
+    assert agent.unpriced and agent.cost == 0  # unknown, not free
+    names = [t.get("name") for t in agent.tools]
+    assert "web_search" in names and "model" not in json.dumps(next(t for t in agent.tools if t.get("name") == "task"))
+    with pytest.raises(RuntimeError, match="A budget needs gpt-7's prices"):
+        agent.set_goal("x", budget=1)
+
+
+def test_openrouter_names_and_local_names_find_their_server():
+    for name in ("z-ai/glm-5.3", "qwen/qwen3.6-flash", "deepseek/deepseek-v4.1-flash", "openai/gpt-oss-120b"):
+        cfg = loop.model_config(name)  # a vendor/ name: OpenRouter's, never the vendor's own API
+        assert (cfg["base_url"], cfg["api"], cfg["key"]) == ("https://openrouter.ai/api/v1", "chat", "OPENROUTER_API_KEY")
+        assert cfg["efforts"] == ["low", "medium", "high"] and "prices" not in cfg and "search" not in cfg
+    for name in ("qwen3.6", "gemma4:26b", "gpt-oss:20b"):  # a bare Ollama name: this machine, no key; not OpenAI's gpt-*
+        cfg = loop.model_config(name)
+        assert cfg["base_url"] == "http://localhost:11434" and "key" not in cfg and "api" not in cfg
+        assert (cfg["window"], cfg["compact_at"], cfg["max_output"], cfg["efforts"]) == (64_000, 48_000, 16_000, [])
+        assert cfg["prices"]["input"] == cfg["prices"]["output"] == 0  # free, so the cost is $0, not unknown
+    assert loop.model_config("deepseek-flash")["base_url"] == "https://api.deepseek.com/anthropic"
+    for family, cfg in loop.MODELS.items():  # every shipped family can be reached
+        if family.endswith("*") and family != "claude-*":
+            assert cfg["base_url"].startswith(("https://", "http://localhost")) and cfg.get("api", "messages") in (
+                "messages", "responses", "chat"), family
+
+
+def test_an_entry_with_its_own_endpoint_stands_alone_with_defaults(ws, monkeypatch):
+    monkeypatch.setitem(loop.MODELS, "gpt-oss", {"base_url": "http://localhost:8000/v1", "api": "chat"})
+    cfg = loop.model_config("gpt-oss")  # not the OpenAI family's limits, efforts or search: another server
+    assert (cfg["window"], cfg["compact_at"], cfg["max_output"], cfg["efforts"]) == (128_000, 96_000, 32_000, [])
+    assert "search" not in cfg and "key" not in cfg
+    agent, client, _ = make(ws, [reply(text("x"), model="gpt-oss")], model="gpt-oss", effort="xhigh")
+    agent.turn("hi")
+    assert agent.effort is None and "output_config" not in client.requests[0]
+    assert "web_search" not in [t.get("name") for t in agent.tools]
+
+
+def test_a_name_mini_cannot_place_is_refused_before_anything_is_sent(ws, monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-secret")
+    s = Session.create(str(ws))
+    with pytest.raises(RuntimeError, match="mini doesn't know llama3: give its endpoint with --base-url"):
+        Agent(str(ws), s, QuietUI(), Approver(), model="llama3")
+    assert not s.path.exists()
+    monkeypatch.setitem(loop.MODELS, "local", {"base_url": "http://localhost:11434", "api": "bogus"})
+    with pytest.raises(RuntimeError, match="must be messages, responses or chat"):
+        Agent(str(ws), s, QuietUI(), Approver(), model="local")
+
+
+def test_a_keyless_anthropic_format_endpoint_never_gets_the_anthropic_key(ws, monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-secret")
+    monkeypatch.setenv("ANTHROPIC_AUTH_TOKEN", "tok-secret")
+    monkeypatch.setitem(loop.MODELS, "qwen3", {"base_url": "http://localhost:11434"})
+    a = Agent(str(ws), Session.create(str(ws)), QuietUI(), Approver(), model="qwen3")
+    assert a.client.api_key == "none" and a.client.auth_token is None and "11434" in str(a.client.base_url)
+
+
+def test_the_command_line_describes_a_model(ws, monkeypatch, capsys):
+    import mini.cli as cli
+    models = dict(loop.MODELS)
+    monkeypatch.setattr(loop, "MODELS", models)
+    monkeypatch.setattr(cli, "MODELS", models)
+    seen = {}
+
+    class Stub:
+        effort, efforts, model, cost, judge, unpriced = None, (), "qwen3", 0.0, None, True
+        session = type("S", (), {"id": "s"})()
+        def __init__(self, *a, **kw): seen.update(kw, cfg=loop.model_config(kw["model"]))
+        def final_text(self): return "hi"
+        def maybe_compact(self): pass
+        def turn(self, prompt): return "end_turn"
+    monkeypatch.setattr(cli, "Agent", Stub)
+    monkeypatch.chdir(ws)
+    monkeypatch.setattr(sys, "argv", ["mini", "--model", "qwen3", "--base-url", "http://localhost:11434/v1", "--api", "chat",
+                                      "--window", "32768", "--prices", "0.1,0.2", "-p", "hi", "--json"])
+    cli.main()
+    cfg = seen["cfg"]
+    assert (cfg["base_url"], cfg["api"], cfg["window"], cfg["compact_at"], cfg["max_output"]) == (
+        "http://localhost:11434/v1", "chat", 32768, 24576, 8192)
+    assert cfg["prices"] == {"input": 0.1, "output": 0.2, "cache_read": 0.1, "cache_write": 0.1} and "key" not in cfg
+    assert seen["effort"] == "high" and json.loads(capsys.readouterr().out)["cost"] is None  # unknown prices: null
+    monkeypatch.setattr(sys, "argv", ["mini", "--model", "gpt-7", "--prices", "1,8,0.1", "-p", "hi"])
+    cli.main()  # prices alone: the rest still comes from the family
+    assert seen["cfg"]["api"] == "responses" and seen["cfg"]["prices"]["cache_read"] == 0.1
+    for bad in ("1", "a,b", "1,2,3,4,5"):
+        monkeypatch.setattr(sys, "argv", ["mini", "--prices", bad, "-p", "hi"])
+        with pytest.raises(SystemExit, match="--prices takes"):
+            cli.main()

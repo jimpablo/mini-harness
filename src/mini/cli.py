@@ -9,7 +9,7 @@ import time
 import anthropic
 
 from .ext import MCPHub, find_skills
-from .loop import OTHER, Agent
+from .loop import MAIN_MODEL, MODELS, Agent, other
 from .session import Session, list_sessions
 from .tools import CONTROL, Approver, approval, printable
 
@@ -119,8 +119,15 @@ def main():
     p.add_argument("-c", "--continue", dest="cont", action="store_true", help="continue the latest session")
     p.add_argument("-r", "--resume", help="resume a session by id prefix")
     p.add_argument("--model", help="main model (default from models.json)")
-    p.add_argument("--effort", default="high", help="low, medium, high, xhigh or max (DeepSeek: low, high, max)")
+    p.add_argument("--effort", help="low, medium, high (default), xhigh or max (DeepSeek: low, high, max)")
     p.add_argument("--models", action="store_true", help="list the models you can use, then exit")
+    p.add_argument("--base-url", help="the model's endpoint, for a model models.json doesn't know or to override it")
+    p.add_argument("--api", choices=["messages", "responses", "chat"],
+                   help="the endpoint's format: Anthropic Messages (default), OpenAI Responses, or Chat Completions")
+    p.add_argument("--key-env", metavar="VAR", help="the environment variable that holds its key; leave it out for a server that needs none")
+    p.add_argument("--window", type=int, help="its context window, in tokens")
+    p.add_argument("--prices", metavar="IN,OUT[,READ,WRITE]",
+                   help="$ per million tokens: input, output, cached input read and written (default: input's)")
     p.add_argument("--permissions", choices=["ask", "judge", "yes"],
                    help="who approves risky calls: you, Jev (a decision model; needs OPENROUTER_API_KEY), or nobody. "
                         "Default: judge when that key is set, else ask; headless runs default to ask")
@@ -145,9 +152,9 @@ def main():
                 k.SetConsoleMode(h, mode.value | 0x4)  # ENABLE_VIRTUAL_TERMINAL_PROCESSING
     for s in (sys.stdout, sys.stderr):  # a pipe on Windows defaults to the locale's code page, which can't print →
         s.reconfigure(encoding="utf-8", errors="replace")
-    if args.models:  # listing Claude models needs an Anthropic key; the others are always listed
+    if args.models:  # listing Claude models needs an Anthropic key; the others are always listed, "gpt-*": any gpt-...
         claude = [m.id for m in anthropic.Anthropic().models.list()] if os.environ.get("ANTHROPIC_API_KEY") else []
-        return print(*claude, *OTHER, sep="\n")
+        return print(*claude, *[m for m in MODELS if other(m)], sep="\n")
 
     cwd = os.getcwd()
     headless = bool(args.prompt or args.goal)
@@ -164,11 +171,25 @@ def main():
         session = Session.find(cwd, args.resume)
         if not session:
             sys.exit("No session found.")
+    try:
+        prices = [float(x) for x in args.prices.split(",")] if args.prices else None
+    except ValueError:
+        sys.exit("--prices takes numbers: input,output[,cache read,cache write] in $ per million tokens.")
+    if prices and not 2 <= len(prices) <= 4:
+        sys.exit("--prices takes 2 to 4 numbers: input,output[,cache read,cache write].")
+    given = {"base_url": args.base_url, "api": args.api, "key": args.key_env, "window": args.window, "prices": prices and {
+        "input": prices[0], "output": prices[1], "cache_read": (prices + [prices[0]] * 2)[2], "cache_write": (prices + [prices[0]] * 2)[3]}}
+    if any(v is not None for v in given.values()):  # for this run's model: the resumed session's, the one named, the default
+        meta = next((e for e in session.events() if e["kind"] == "meta"), {}) if session else {}
+        name = meta.get("model") or args.model or MAIN_MODEL
+        MODELS[name] ={**MODELS.get(name, {}), **{k: v for k, v in given.items() if v is not None}}
+
     def new(s, model=None):
-        agent = Agent(cwd, s, ui, approver, hub=hub, skills=skills, model=model or args.model, effort=args.effort)
+        agent = Agent(cwd, s, ui, approver, hub=hub, skills=skills, model=model or args.model, effort=args.effort or "high")
         approver.judge = agent.judge
-        if agent.effort != args.effort:
-            ui.warn(f"{agent.model} doesn't take effort {args.effort}; using {agent.effort} ({', '.join(agent.efforts)})")
+        if args.effort and agent.effort != args.effort:
+            ui.warn(f"{agent.model} doesn't take effort {args.effort}; " + (
+                f"using {agent.effort} ({', '.join(agent.efforts)})" if agent.efforts else "it takes no effort setting"))
         agent.goal_defaults = {"verify": args.verify, "max_turns": args.max_turns, "budget": args.budget}
         return agent
 
@@ -182,7 +203,8 @@ def main():
                 agent.maybe_compact()
                 result = {"stop": agent.turn(args.prompt)}
             if args.json:
-                print(json.dumps({**result, "session": agent.session.id, "cost": round(agent.cost, 4),
+                print(json.dumps({**result, "session": agent.session.id,  # null: a model without prices answered
+                                  "cost": None if agent.unpriced else round(agent.cost, 4),
                                   "answer": agent.final_text()}))
             stopped = result.get("stop") in ("error", "interrupted", "pause_turn", "max_tokens", "refusal")
             if stopped or result.get("status", "done") != "done":  # a script must see the run (or the goal) didn't finish
@@ -253,7 +275,7 @@ def command(agent, line, new):
         if rest and rest not in agent.efforts:
             print(f"{agent.model} has no effort {rest}")
         agent.effort = rest if rest in agent.efforts else agent.effort
-        print(f"effort {agent.effort} · {agent.model} takes {', '.join(agent.efforts)}")
+        print(f"effort {agent.effort} · {agent.model} takes {', '.join(agent.efforts) or 'no effort setting'}")
     elif cmd == "/dream":
         agent.maybe_compact()
         agent.turn(DREAM)

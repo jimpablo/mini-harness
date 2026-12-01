@@ -20,22 +20,22 @@ from pathlib import Path
 
 import anthropic
 
-from . import responses
+from . import chat, responses
 from .context import build_system
 from .session import HOME, Session
 from .tools import CONTROL, SCHEMAS, WEB_SEARCH, LocalTools, ToolError, approval, run_shell, schema, truncate
 
-# Models, prices and limits live in models.json next to this file; ~/.mini/models.json overrides or adds entries.
-# "claude-*" holds the defaults for any Claude model. An entry with a "base_url" is another provider's
-# Anthropic-format endpoint, or with "api": "responses" an OpenAI Responses endpoint (responses.py): no server-side
-# compaction or fallbacks there, so mini summarizes on its own.
+# Models, prices and limits live in models.json next to this file; ~/.mini/models.json overrides or adds entries, and
+# the command line can add one more (cli.py). A "<prefix>*" entry holds a family's defaults: "claude-*" for any Claude
+# model, "gpt-*" for any OpenAI model, and so on. An entry with a "base_url" is another provider's endpoint, in
+# Anthropic's format, or with "api" "responses" or "chat" OpenAI's (responses.py, chat.py): no server-side compaction
+# or fallbacks there, so mini summarizes on its own.
 CONFIG = json.loads(Path(__file__).with_name("models.json").read_text(encoding="utf-8"))
 if (HOME / "models.json").exists():
     mine = json.loads((HOME / "models.json").read_text(encoding="utf-8"))
     merged = {m: {**CONFIG["models"].get(m, {}), **c} for m, c in mine.get("models", {}).items()}  # per field, per model
     CONFIG = {**CONFIG, **mine, "models": {**CONFIG["models"], **merged}}
 MODELS = CONFIG["models"]
-OTHER = {m: c for m, c in MODELS.items() if "base_url" in c}
 MAIN_MODEL = os.environ.get("MINI_MODEL", CONFIG["main"])
 SUB_MODEL, CHEAP_MODEL = CONFIG["subagent"], CONFIG["subagent_cheap"]
 COMPACT_AT = int(os.environ.get("MINI_COMPACT_AT", MODELS["claude-*"]["compact_at"]))  # input tokens, Claude
@@ -44,8 +44,24 @@ FALLBACK_BETA = "server-side-fallback-2026-07-01"
 
 
 def model_config(model: str) -> dict:
-    """Settings for a model by name: its own entry over the Claude defaults (another provider's entry stands alone)."""
-    return OTHER[model] if model in OTHER else {**MODELS["claude-*"], **MODELS.get(model, {})}
+    """Settings for a model by name: its own entry over its family's ("gpt-*"; no family: "claude-*"). An entry with a
+    different endpoint than its family's stands alone. Another provider's model gets defaults for what it leaves out:
+    no prices means its cost is unknown, no "search" no web search, no "efforts" no effort setting."""
+    own = MODELS.get(model, {})
+    family = MODELS[max((m for m in MODELS if m.endswith("*") and model.startswith(m[:-1])), key=len, default="claude-*")]
+    cfg = {**({} if own.get("base_url", family.get("base_url")) != family.get("base_url") else family), **own}
+    if "base_url" in cfg:
+        window = cfg.setdefault("window", 128_000)  # an assumption, as below: set them to the model's real limits
+        cfg.setdefault("compact_at", min(window * 3 // 4, 200_000))  # past 200K, providers often charge more
+        cfg.setdefault("max_output", min(64_000, window // 4))
+        cfg.setdefault("efforts", [])
+    return cfg
+
+
+def other(model: str) -> dict | None:
+    """Another provider's settings; None for Claude."""
+    cfg = model_config(model)
+    return cfg if "base_url" in cfg else None
 def rate(cfg) -> float:
     """Share of the list prices that applies now. Some providers charge less off-peak: "peak_utc" lists the weekday UTC hours
     at full price, the rest cost "off_peak" of it. Public holidays can't be known here, so they count as weekdays."""
@@ -117,11 +133,20 @@ EXTRA_SCHEMAS = {
 
 def need_key(model, client):
     """Checked before anything is written. Without its own key the SDK would send the Anthropic key elsewhere."""
-    key = OTHER.get(model, {}).get("key")
-    sdk = OTHER.get(model, {}).get("api") != "responses"  # responses.py sends only the key it is given
-    if key and not client and (not os.environ.get(key) or sdk and "ANTHROPIC_CUSTOM_HEADERS" in os.environ):
-        raise RuntimeError(f"{model} needs {key} set and ANTHROPIC_CUSTOM_HEADERS unset (the SDK sends those anywhere).")
-    if not key and not client and not (os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("ANTHROPIC_AUTH_TOKEN")):
+    if client:
+        return
+    cfg = other(model)
+    key, api = (cfg or {}).get("key"), (cfg or {}).get("api", "messages")
+    if cfg is None and not model.startswith("claude") and model not in MODELS:
+        raise RuntimeError(f"mini doesn't know {model}: give its endpoint with --base-url and --api, or add it to "
+                           "~/.mini/models.json (README: Models).")
+    if api not in ("messages", "responses", "chat"):
+        raise RuntimeError(f"{model}: \"api\" must be messages, responses or chat, not {api!r}.")
+    sdk = cfg and api == "messages"  # responses.py and chat.py send only the key they are given
+    if cfg and (key and not os.environ.get(key) or sdk and "ANTHROPIC_CUSTOM_HEADERS" in os.environ):
+        raise RuntimeError(f"{model} needs {key or 'no key'} set and ANTHROPIC_CUSTOM_HEADERS unset (the SDK sends "
+                           "those anywhere).")
+    if not cfg and not (os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("ANTHROPIC_AUTH_TOKEN")):
         raise RuntimeError(f"{model} needs ANTHROPIC_API_KEY set (README: Keys).")
 
 
@@ -151,6 +176,7 @@ def clean(blocks: list[dict]) -> list[dict]:
 
 class Agent:
     max_tokens = 0  # per response; 0: the model's max_output in models.json (64,000 without one). Live tests lower it
+    unpriced = False  # a reply came from a model without prices, so the cost is unknown
 
     def __init__(self, cwd, session: Session, ui, approver, hub=None, skills=(), model=None, effort="high", sub=False,
                  client=None):
@@ -177,7 +203,7 @@ class Agent:
                                   for b in r["content"] if b.get("type") == "image")
         else:
             self.model = model or (SUB_MODEL if sub else MAIN_MODEL)
-            other = self.model in OTHER
+            cfg = model_config(self.model)
             need_key(self.model, client)
             names = ["read", "find", "bash"] if sub else ["read", "write", "edit", "bash", "find"]
             self.tools = [{"name": x, **SCHEMAS[x]} for x in names]
@@ -185,27 +211,30 @@ class Agent:
                 skip = {"task": os.environ.get("MINI_NO_TASK") == "1",  # MINI_NO_TASK: one loop does it all
                         "ask_user": not approver.interactive}  # headless: nobody would answer
                 self.tools += [{"name": x, **s} for x, s in EXTRA_SCHEMAS.items() if not skip.get(x)]
-                if other and "task" in [x["name"] for x in self.tools]:  # one model, so subagents run on it too
+                if "base_url" in cfg and "task" in [x["name"] for x in self.tools]:  # one model: subagents use it
                     self.tools[[x["name"] for x in self.tools].index("task")] = {
                         "name": "task", **schema({"prompt": {"type": "string"}}, ["prompt"]),
                         "description": EXTRA_SCHEMAS["task"]["description"]}
                 self.tools += hub.schemas if hub else []
-            if os.environ.get("MINI_NO_WEB") != "1":  # e.g. benchmarks that forbid looking things up
+            if os.environ.get("MINI_NO_WEB") != "1" and "search" in cfg:  # MINI_NO_WEB: benchmarks that forbid it
                 self.tools.append(WEB_SEARCH)
             self.system = build_system(cwd, list(skills), hub.errors if hub else [], sub, self.model,
                                        "task" in [x["name"] for x in self.tools], approval(approver))
             session.append("meta", model=self.model, cwd=str(cwd), system=self.system, tools=self.tools)
-        self.other = OTHER.get(self.model)  # None for Claude
+        self.other = other(self.model)  # None for Claude
         self.cfg = cfg = model_config(self.model)
-        self.window, self.efforts, self.search_price = cfg["window"], tuple(cfg["efforts"]), cfg["search"]
-        if self.effort not in self.efforts:  # e.g. a subagent's "medium" on DeepSeek
-            self.effort = "low" if sub else "high"
+        self.window, self.efforts, self.search_price = cfg["window"], tuple(cfg["efforts"]), cfg.get("search", 0)
+        if self.effort not in self.efforts:  # e.g. a subagent's "medium" on DeepSeek; none at all on many local models
+            want, near = ("low", 0) if sub else ("high", -1)  # else the nearest end of what it takes
+            self.effort = want if want in self.efforts else self.efforts[near] if self.efforts else None
         if client or not self.other:
             self.client = client or anthropic.Anthropic()
-        elif self.other.get("api") == "responses":  # OpenAI's format: GPT models, Grok
-            self.client = responses.Client(self.other["base_url"], os.environ[self.other["key"]])
-        else:
-            self.client = anthropic.Anthropic(base_url=self.other["base_url"], api_key=os.environ[self.other["key"]])
+            return
+        key = self.other.get("key") and os.environ[self.other["key"]]  # a local server may need none
+        if self.other.get("api") in ("responses", "chat"):  # OpenAI's formats: GPT, Grok, Gemini, local servers
+            self.client = (responses if self.other["api"] == "responses" else chat).Client(self.other["base_url"], key)
+        else:  # an explicit key, never None: the SDK would fall back to the Anthropic key in the environment
+            self.client = anthropic.Anthropic(base_url=self.other["base_url"], api_key=key or "none")
 
     # --- transcript -------------------------------------------------------
     def add(self, message: dict, harness=False):
@@ -246,7 +275,7 @@ class Agent:
                   system=[{"type": "text", "text": self.system}], tools=self.tools, messages=self.messages + list(paused),
                   cache_control={"type": "ephemeral"}, thinking={"type": "adaptive", "display": "summarized",
                                                                  "block_binding": {"prefix_mismatch_behavior": "drop_block"}},
-                  output_config={"effort": self.effort}, betas=list(BETAS))
+                  betas=list(BETAS), **({"output_config": {"effort": self.effort}} if self.effort else {}))
         if self.other:  # thinking is on by default there; no thinking binding, betas or fallbacks
             del kw["thinking"], kw["betas"]
         elif self.cfg.get("fallbacks"):  # refusals fall back to another model server-side
@@ -302,6 +331,9 @@ class Agent:
         for i in (u.iterations or [u]):  # each iteration (compaction, declined attempt, fallback) has its own price
             model = getattr(i, "model", None) or resp.model
             cfg = model_config(model) if model in MODELS else self.cfg  # a fallback target, or this session's model
+            if "prices" not in cfg:  # reported as unknown, never as a cost of $0
+                self.unpriced = True
+                continue
             prompt = n(i.input_tokens) + n(i.cache_read_input_tokens) + n(getattr(i, "cache_creation_input_tokens", 0))
             p = cfg.get("prices_over_100k", cfg["prices"]) if prompt > 100_000 else cfg["prices"]  # $ per million
             pin, pout, pread, pwrite = p["input"], p["output"], p["cache_read"], p["cache_write"]
@@ -522,7 +554,7 @@ class Agent:
                          {"role": "assistant", "content": [{"type": "text", "text": "Understood, continuing from it."}]}]
 
     def compact_at(self) -> int:
-        own = self.other or MODELS.get(self.model, {})  # Claude without its own entry: the default
+        own = self.cfg if self.other else MODELS.get(self.model, {})  # Claude without its own entry: the default
         return int(os.environ.get("MINI_COMPACT_AT", own["compact_at"])) if "compact_at" in own else COMPACT_AT
 
     def should_compact(self):
@@ -544,6 +576,8 @@ class Agent:
         self.session.append("goal", goal=self.goal)
 
     def set_goal(self, objective, verify=None, max_turns=25, budget=None):
+        if budget and "prices" not in self.cfg:  # a budget that can never trip is worse than none
+            raise RuntimeError(f"A budget needs {self.model}'s prices: pass --prices, or add them to ~/.mini/models.json.")
         self.goal = {"objective": objective, "status": "paused", "turns": 0, "max_turns": max_turns,
                      "verify": verify, "budget": budget, "spent": 0.0, "note": ""}
         return self.run_goal(f"Work toward this goal until it is done:\n{objective}")

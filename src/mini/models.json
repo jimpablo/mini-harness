@@ -18,24 +18,40 @@
     "claude-opus-5": {"max_output": 128000, "prices": {"input": 5, "output": 25, "cache_read": 0.50, "cache_write": 6.25}},
     "claude-opus-4-8": {"max_output": 128000, "prices": {"input": 5, "output": 25, "cache_read": 0.50, "cache_write": 6.25}},
     "claude-sonnet-5": {"max_output": 128000, "prices": {"input": 2, "output": 10, "cache_read": 0.20, "cache_write": 2.5}},
-    "deepseek-flash": {
+    "deepseek-*": {
       "base_url": "https://api.deepseek.com/anthropic", "key": "DEEPSEEK_API_KEY",
-      "window": 1048576, "compact_at": 800000, "search": 0.00075,
-      "efforts": ["low", "high", "max"],
-      "prices": {"input": 0.30, "output": 1.20, "cache_read": 0.006, "cache_write": 0.30},
+      "window": 1048576, "compact_at": 800000, "search": 0, "efforts": ["low", "high", "max"],
       "peak_utc": [[1, 4], [6, 10]], "off_peak": 0.5
     },
-    "gpt-6.2-sol": {
+    "deepseek-flash": {"prices": {"input": 0.30, "output": 1.20, "cache_read": 0.006, "cache_write": 0.30}},
+    "deepseek-v4-pro": {"prices": {"input": 1.32, "output": 3.96, "cache_read": 0.044, "cache_write": 1.32}},
+    "gpt-*": {
       "base_url": "https://api.openai.com/v1", "key": "OPENAI_API_KEY", "api": "responses",
       "window": 1050000, "compact_at": 250000, "max_output": 128000, "search": 0.01,
-      "efforts": ["low", "medium", "high", "xhigh"],
-      "prices": {"input": 2, "output": 10, "cache_read": 0.10, "cache_write": 2.5}
+      "efforts": ["low", "medium", "high", "xhigh"]
     },
-    "grok-4.7": {
+    "gpt-6.2-sol": {"prices": {"input": 2, "output": 10, "cache_read": 0.10, "cache_write": 2.5}},
+    "gpt-6-luna": {
+      "efforts": ["none", "low", "medium", "high", "xhigh", "max"],
+      "prices": {"input": 0.10, "output": 0.50, "cache_read": 0.01, "cache_write": 0.10}
+    },
+    "grok-*": {
       "base_url": "https://api.x.ai/v1", "key": "XAI_API_KEY", "api": "responses",
-      "window": 500000, "compact_at": 180000, "search": 0.005,
-      "efforts": ["low", "medium", "high", "xhigh"],
-      "prices": {"input": 2, "output": 6, "cache_read": 0.50, "cache_write": 2}
-    }
+      "window": 500000, "compact_at": 180000, "search": 0.005, "efforts": ["low", "medium", "high", "xhigh"]
+    },
+    "grok-4.7": {"prices": {"input": 2, "output": 6, "cache_read": 0.50, "cache_write": 2}},
+    "deepseek/*": {"base_url": "https://openrouter.ai/api/v1", "api": "chat", "key": "OPENROUTER_API_KEY", "efforts": ["low", "medium", "high"], "window": 1048576},
+    "google/*": {"base_url": "https://openrouter.ai/api/v1", "api": "chat", "key": "OPENROUTER_API_KEY", "efforts": ["low", "medium", "high"], "window": 1048576},
+    "minimax/*": {"base_url": "https://openrouter.ai/api/v1", "api": "chat", "key": "OPENROUTER_API_KEY", "efforts": ["low", "medium", "high"], "window": 1048576},
+    "mistralai/*": {"base_url": "https://openrouter.ai/api/v1", "api": "chat", "key": "OPENROUTER_API_KEY", "efforts": ["low", "medium", "high"], "window": 262144},
+    "moonshotai/*": {"base_url": "https://openrouter.ai/api/v1", "api": "chat", "key": "OPENROUTER_API_KEY", "efforts": ["low", "medium", "high"], "window": 1048576},
+    "openai/*": {"base_url": "https://openrouter.ai/api/v1", "api": "chat", "key": "OPENROUTER_API_KEY", "efforts": ["low", "medium", "high"], "window": 1050000},
+    "qwen/*": {"base_url": "https://openrouter.ai/api/v1", "api": "chat", "key": "OPENROUTER_API_KEY", "efforts": ["low", "medium", "high"], "window": 1000000},
+    "tencent/*": {"base_url": "https://openrouter.ai/api/v1", "api": "chat", "key": "OPENROUTER_API_KEY", "efforts": ["low", "medium", "high"], "window": 1048576},
+    "x-ai/*": {"base_url": "https://openrouter.ai/api/v1", "api": "chat", "key": "OPENROUTER_API_KEY", "efforts": ["low", "medium", "high"], "window": 500000},
+    "z-ai/*": {"base_url": "https://openrouter.ai/api/v1", "api": "chat", "key": "OPENROUTER_API_KEY", "efforts": ["low", "medium", "high"], "window": 1048576},
+    "gemma4*": {"base_url": "http://localhost:11434", "window": 64000, "prices": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}},
+    "gpt-oss*": {"base_url": "http://localhost:11434", "window": 64000, "prices": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}},
+    "qwen3*": {"base_url": "http://localhost:11434", "window": 64000, "prices": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}}
   }
 }
