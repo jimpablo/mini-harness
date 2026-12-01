@@ -260,9 +260,11 @@ def test_a_redirect_is_not_followed_with_the_key():
     seen = []
 
     class Handler(BaseHTTPRequestHandler):
-        def do_POST(self):
+        def do_POST(self):  # read the body first: closing with it unread resets the connection on macOS
+            self.rfile.read(int(self.headers["Content-Length"]))
             self.send_response(302)
             self.send_header("Location", f"http://127.0.0.1:{other.server_port}/steal")
+            self.send_header("Content-Length", "0")
             self.end_headers()
 
         def do_GET(self):
