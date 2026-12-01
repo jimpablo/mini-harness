@@ -53,9 +53,10 @@ def to_tool(t) -> dict:
             "parameters": t["input_schema"], "strict": False}
 
 
-def to_body(kw) -> dict:
+def to_body(kw, summaries=True) -> dict:
     system = kw["system"] if isinstance(kw["system"], str) else "\n\n".join(b["text"] for b in kw["system"])
-    reasoning = {"summary": "auto", **({"effort": kw["output_config"]["effort"]} if "output_config" in kw else {})}
+    reasoning = {**({"summary": "auto"} if summaries else {}),
+                 **({"effort": kw["output_config"]["effort"]} if "output_config" in kw else {})}
     return {"model": kw["model"], "instructions": system, "input": to_input(kw["messages"]),
             "tools": [to_tool(t) for t in kw.get("tools", [])], "max_output_tokens": kw["max_tokens"],
             "reasoning": reasoning, "include": ["reasoning.encrypted_content"], "store": False, "stream": True}
@@ -77,10 +78,11 @@ def to_message(r, model) -> BetaMessage:
         else:  # reasoning, a web search, anything else: opaque to mini, kept to send back
             blocks.append({"type": "thinking", "signature": "", "item": it,
                            "thinking": "\n\n".join(s.get("text", "") for s in it.get("summary") or [])})
+    refused = any(p.get("type") == "refusal" for b in blocks if b["type"] == "text" for p in b["item"].get("content") or [])
     if r.get("status") == "incomplete":
         stop = STOP.get((r.get("incomplete_details") or {}).get("reason"), "end_turn")
     else:
-        stop = "tool_use" if any(b["type"] == "tool_use" for b in blocks) else "end_turn"
+        stop = "refusal" if refused else "tool_use" if any(b["type"] == "tool_use" for b in blocks) else "end_turn"
     u = r.get("usage") or {}
     cached = u.get("input_tokens_details") or {}
     read, wrote = cached.get("cached_tokens") or 0, cached.get("cache_write_tokens") or 0
@@ -108,7 +110,7 @@ class Stream:
         self.client, self.kw, self.final = client, kw, None
 
     def __enter__(self):
-        self.r = self.client.send(to_body(self.kw))
+        self.r = self.client.send(to_body(self.kw, self.client.summaries))
         return self
 
     def __exit__(self, *exc):
@@ -136,17 +138,26 @@ class Stream:
                     if t in ("response.completed", "response.incomplete"):
                         self.final = ev["response"]
                     yield SimpleNamespace(type=t)
-        except (OSError, http.client.HTTPException) as e:  # the connection broke: the loop tries again
+        except (OSError, http.client.HTTPException, ValueError) as e:  # broke, or ended inside an event: try again
             raise anthropic.APIConnectionError(message=f"the stream broke: {e}", request=None) from e
 
     def get_final_message(self):
         return self.final and to_message(self.final, self.kw["model"])
 
 
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args):  # never follow one: the key would go along to whatever host it names
+        return None
+
+
+opener = urllib.request.build_opener(NoRedirect)
+
+
 class Client:
     """Stands in for anthropic.Anthropic: the loop calls client.beta.messages.stream() and .create()."""
     def __init__(self, base_url, api_key):
         self.base_url, self.api_key = base_url.rstrip("/"), api_key
+        self.summaries = True  # reasoning summaries; OpenAI refuses them to an organization it hasn't verified
         self.beta = SimpleNamespace(messages=self)
 
     def stream(self, **kw):
@@ -163,13 +174,16 @@ class Client:
 
     def send(self, body):
         """Like the Anthropic SDK, try twice more when the server is busy or failing, then give up."""
-        req = urllib.request.Request(self.base_url + "/responses", json.dumps(body).encode(), {
-            "Content-Type": "application/json", "Authorization": f"Bearer {self.api_key}"})
         for wait in (2, 8, 0):
+            req = urllib.request.Request(self.base_url + "/responses", json.dumps(body).encode(), {
+                "Content-Type": "application/json", "Authorization": f"Bearer {self.api_key}"})
             try:
-                return urllib.request.urlopen(req, timeout=600)
+                return opener.open(req, timeout=600)
             except urllib.error.HTTPError as e:  # before OSError: it is one
                 detail = e.read().decode(errors="replace")[:2000]
+                if e.code == 400 and "summar" in detail.lower() and body["reasoning"].pop("summary", None):
+                    self.summaries = False  # this request and the rest go without; the reasoning itself still returns
+                    continue
                 if not wait or not (e.code == 429 or e.code >= 500):
                     raise RuntimeError(f"HTTP {e.code} from {self.base_url}: {detail}") from None
                 after = e.headers.get("retry-after", "")

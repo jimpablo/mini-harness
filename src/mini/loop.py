@@ -118,7 +118,8 @@ EXTRA_SCHEMAS = {
 def need_key(model, client):
     """Checked before anything is written. Without its own key the SDK would send the Anthropic key elsewhere."""
     key = OTHER.get(model, {}).get("key")
-    if key and not client and (not os.environ.get(key) or "ANTHROPIC_CUSTOM_HEADERS" in os.environ):
+    sdk = OTHER.get(model, {}).get("api") != "responses"  # responses.py sends only the key it is given
+    if key and not client and (not os.environ.get(key) or sdk and "ANTHROPIC_CUSTOM_HEADERS" in os.environ):
         raise RuntimeError(f"{model} needs {key} set and ANTHROPIC_CUSTOM_HEADERS unset (the SDK sends those anywhere).")
     if not key and not client and not (os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("ANTHROPIC_AUTH_TOKEN")):
         raise RuntimeError(f"{model} needs ANTHROPIC_API_KEY set (README: Keys).")
@@ -513,6 +514,9 @@ class Agent:
         resp = self.client.beta.messages.create(model=self.model, max_tokens=16000, system=self.system,
                                                 tools=self.tools, messages=msgs)
         self.track(resp)
+        if resp.stop_reason != "end_turn":  # a tool call or a cut-off reply: its text is no summary
+            self.ui.warn(f"no summary came back ({resp.stop_reason}); keeping the full history")
+            return None
         text = "\n".join(b.text for b in resp.content if b.type == "text").strip()
         return text and [{"role": "user", "content": f"Summary of the conversation so far, written by you:\n\n{text}"},
                          {"role": "assistant", "content": [{"type": "text", "text": "Understood, continuing from it."}]}]

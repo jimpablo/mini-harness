@@ -1,7 +1,9 @@
 """The Responses adapter, offline: urlopen is replaced by scripted server-sent event streams."""
 import io
 import json
+import threading
 import urllib.error
+from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import pytest
 
@@ -69,7 +71,7 @@ def http(monkeypatch):
         if isinstance(item, BaseException):
             raise item
         return item if isinstance(item, Stream) else Stream(item)
-    monkeypatch.setattr(responses.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(responses.opener, "open", urlopen)
     monkeypatch.setattr(responses.time, "sleep", lambda s: None)
     monkeypatch.setattr(loop.time, "sleep", lambda s: None)
     monkeypatch.setenv("OPENAI_API_KEY", "sk-openai")
@@ -187,12 +189,73 @@ def test_compaction_asks_the_model_for_a_summary(ws, http):
     assert "SUMMARY: said one" in agent.messages[0]["content"]
 
 
+def test_a_tool_call_instead_of_a_summary_keeps_the_history(ws, http):
+    agent, ui = gpt(ws, http, [sse(msg("one")), sse(msg("I'll look first."), call("find", {"pattern": "*"}))])
+    agent.turn("hi")
+    before = list(agent.messages)
+    assert not agent.compact()
+    assert agent.messages == before and "no summary came back (tool_use)" in ui.warnings[-1]
+
+
+def test_unverified_organization_gets_no_summaries(ws, http):
+    nope = urllib.error.HTTPError("u", 400, "bad", {}, io.BytesIO(
+        b'{"error": {"message": "Your organization must be verified to generate reasoning summaries."}}'))
+    agent, _ = gpt(ws, http, [nope, sse(msg("one")), sse(msg("two"))])
+    assert agent.turn("hi") == "end_turn" and agent.turn("again") == "end_turn"
+    first, retried, later = http["bodies"]
+    assert first["reasoning"] == {"summary": "auto", "effort": "high"}
+    assert retried["reasoning"] == later["reasoning"] == {"effort": "high"}
+    assert retried["include"] == ["reasoning.encrypted_content"]
+
+
+def test_a_refusal_stops_the_turn(ws, http):
+    refused = {"id": "msg_1", "type": "message", "role": "assistant", "status": "completed",
+               "content": [{"type": "refusal", "refusal": "I can't help with that."}]}
+    agent, _ = gpt(ws, http, [sse(refused)])
+    assert agent.turn("do something bad") == "refusal"
+    assert agent.messages[-1]["content"] == [{"type": "text", "text": "(declined)"}]
+
+
+def test_stream_ending_inside_an_event_is_retried(ws, http):
+    half = sse(msg("x"))[:-2] + [b'data: {"type": "response.compl']
+    agent, ui = gpt(ws, http, [Stream(half), sse(msg("whole"))])
+    assert agent.turn("hi") == "end_turn" and agent.final_text() == "whole" and len(ui.warnings) == 1
+
+
+def test_a_redirect_is_not_followed_with_the_key():
+    seen = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.send_response(302)
+            self.send_header("Location", f"http://127.0.0.1:{other.server_port}/steal")
+            self.end_headers()
+
+        def do_GET(self):
+            seen.append(self.headers.get("Authorization"))
+            self.send_response(200)
+            self.end_headers()
+
+        def log_message(self, *a):
+            pass
+    first, other = (HTTPServer(("127.0.0.1", 0), Handler) for _ in range(2))
+    for s in (first, other):
+        threading.Thread(target=s.serve_forever, daemon=True).start()
+    try:
+        with pytest.raises(RuntimeError, match="HTTP 302"):
+            responses.Client(f"http://127.0.0.1:{first.server_port}", "sk-secret").send({"reasoning": {}})
+    finally:
+        first.shutdown(), other.shutdown()
+    assert seen == []
+
+
 def test_needs_its_own_key(ws, monkeypatch):
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-secret")
     with pytest.raises(RuntimeError, match="OPENAI_API_KEY"):
         Agent(str(ws), Session.create(str(ws)), QuietUI(), Approver(), model=MODEL)
     monkeypatch.setenv("OPENAI_API_KEY", "sk-openai")
+    monkeypatch.setenv("ANTHROPIC_CUSTOM_HEADERS", "X-Gateway-Token: secret")  # the adapter never sends these
     a = Agent(str(ws), Session.create(str(ws)), QuietUI(), Approver(), model=MODEL)
     assert isinstance(a.client, responses.Client)
     assert a.client.api_key == "sk-openai" and a.client.base_url == "https://api.openai.com/v1"
