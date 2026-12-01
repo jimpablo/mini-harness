@@ -107,6 +107,24 @@ def test_prices_cached_tokens_effort_and_key(ws, http, monkeypatch):
     assert agent.last_context == 11_000
 
 
+def test_a_reported_cost_prices_each_reply(ws, http, monkeypatch):
+    cfg = {**LOCAL, "prices": "reported"}  # OpenRouter's families: its price depends on where it routed the request
+    agent, _ = run(ws, http, monkeypatch, [chunks({"content": "x"}, usage={"prompt_tokens": 9, "completion_tokens": 1,
+                                                                             "cost": 0.004}),
+                                           chunks({"content": "y"}, usage={"prompt_tokens": 9, "completion_tokens": 1,
+                                                                           "cost": 0.0025})], cfg=cfg)
+    agent.turn("hi")
+    agent.turn("again")
+    assert agent.cost == pytest.approx(0.0065) and not agent.unpriced
+    b0, b1 = http["bodies"]
+    assert b1["messages"][:2] == b0["messages"]  # append-only: pricing changes nothing that is sent
+    agent.set_goal("x", budget=1)  # a budget can trip, so it is allowed
+    silent, _ = run(ws, http, monkeypatch, [chunks({"content": "z"}, usage={"prompt_tokens": 9, "completion_tokens": 1})],
+                    cfg=cfg)
+    silent.turn("hi")
+    assert silent.unpriced and silent.cost == 0  # "reported" but nothing was: unknown, not $0
+
+
 def test_the_output_cap_takes_the_newer_name_when_asked(ws, http, monkeypatch):
     refused = urllib.error.HTTPError("u", 400, "bad", {}, io.BytesIO(
         b'{"error": {"message": "Unsupported parameter: \'max_tokens\'. Use \'max_completion_tokens\' instead."}}'))

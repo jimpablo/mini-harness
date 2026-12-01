@@ -126,8 +126,8 @@ def main():
                    help="the endpoint's format: Anthropic Messages (default), OpenAI Responses, or Chat Completions")
     p.add_argument("--key-env", metavar="VAR", help="the environment variable that holds its key; leave it out for a server that needs none")
     p.add_argument("--window", type=int, help="its context window, in tokens")
-    p.add_argument("--prices", metavar="IN,OUT[,READ,WRITE]",
-                   help="$ per million tokens: input, output, cached input read and written (default: input's)")
+    p.add_argument("--prices", metavar="IN,OUT[,READ,WRITE]", help="$ per million tokens: input, output, cached input "
+                   "read and written (default: input's); or \"reported\": what the provider bills, as OpenRouter reports it")
     p.add_argument("--permissions", choices=["ask", "judge", "yes"],
                    help="who approves risky calls: you, Jev (a decision model; needs OPENROUTER_API_KEY), or nobody. "
                         "Default: judge when that key is set, else ask; headless runs default to ask")
@@ -172,13 +172,14 @@ def main():
         if not session:
             sys.exit("No session found.")
     try:
-        prices = [float(x) for x in args.prices.split(",")] if args.prices else None
+        prices = [float(x) for x in args.prices.split(",")] if args.prices not in (None, "reported") else None
     except ValueError:
         sys.exit("--prices takes numbers: input,output[,cache read,cache write] in $ per million tokens.")
     if prices and not 2 <= len(prices) <= 4:
         sys.exit("--prices takes 2 to 4 numbers: input,output[,cache read,cache write].")
     given = {"base_url": args.base_url, "api": args.api, "key": args.key_env, "window": args.window, "prices": prices and {
-        "input": prices[0], "output": prices[1], "cache_read": (prices + [prices[0]] * 2)[2], "cache_write": (prices + [prices[0]] * 2)[3]}}
+        "input": prices[0], "output": prices[1], "cache_read": (prices + [prices[0]] * 2)[2], "cache_write": (prices + [prices[0]] * 2)[3]}
+        or args.prices}
     if any(v is not None for v in given.values()):  # for this run's model: the resumed session's, the one named, the default
         meta = next((e for e in session.events() if e["kind"] == "meta"), {}) if session else {}
         name = meta.get("model") or args.model or MAIN_MODEL

@@ -109,7 +109,8 @@ def to_message(msg, finish, usage, model) -> BetaMessage:
     stop = STOP.get(finish) or ("refusal" if msg.get("refusal") else "tool_use" if calls else "end_turn")
     read = (usage.get("prompt_tokens_details") or {}).get("cached_tokens") or usage.get("prompt_cache_hit_tokens") or 0
     u = {"input_tokens": (usage.get("prompt_tokens") or 0) - read, "output_tokens": usage.get("completion_tokens") or 0,
-         "cache_read_input_tokens": read, "cache_creation_input_tokens": 0, "server_tool_use": {"web_search_requests": 0}}
+         "cache_read_input_tokens": read, "cache_creation_input_tokens": 0, "server_tool_use": {"web_search_requests": 0},
+         "cost": usage.get("cost")}  # what the reply was billed, where the provider says (OpenRouter)
     return BetaMessage.construct(id="", type="message", role="assistant", model=model, content=blocks,
                                  stop_reason=stop, stop_sequence=None, usage=u)
 

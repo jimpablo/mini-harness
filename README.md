@@ -169,7 +169,7 @@ Ctrl-C stops the current turn and keeps the session valid.
 | `-c` / `-r <id>` | Continue the latest session, or resume one |
 | `--model`, `--effort` | Model (default: `main` in `models.json`) and effort (default `high`, or the nearest level the model takes); `--models` lists the models mini knows |
 | `--base-url`, `--api`, `--key-env` | Where a model mini doesn't know runs, which format it speaks (`messages`, `responses` or `chat`) and which variable holds its key ([Models](#models)) |
-| `--window 64000`, `--prices 1.25,10` | The model's context window, and its prices in dollars per million tokens: input, output, then optionally cached input read and written |
+| `--window 64000`, `--prices 1.25,10` | The model's context window, and its prices in dollars per million tokens: input, output, then optionally cached input read and written. `--prices reported` takes the cost the provider reports with each reply (OpenRouter) |
 | `--allow "python3 -m pytest"` | Pre-approve bash commands starting with these words, or MCP tools starting with this prefix (repeatable). Headless mode denies everything else |
 | `--permissions ask\|judge\|yes` | Who approves risky calls: you, the Jev judge, or nobody (`yes`: only in a sandbox). Default: `judge` when `OPENROUTER_API_KEY` is set, else `ask`; headless runs default to `ask` |
 | `--goal "..." --verify "pytest -q"` | Headless goal mode; done only when the verify command passes and a fresh reviewer agrees |
@@ -198,10 +198,10 @@ Hosted servers with OAuth go through `mcp-remote`, which runs the login in your 
 | OpenAI | `OPENAI_API_KEY` | `gpt-...` | `gpt-6.2-sol`, `gpt-6-luna` |
 | xAI | `XAI_API_KEY` | `grok-...` | `grok-4.7` |
 | DeepSeek | `DEEPSEEK_API_KEY` | `deepseek-...` | `deepseek-flash`, `deepseek-v4-pro` |
-| OpenRouter | `OPENROUTER_API_KEY` | `deepseek/...`, `google/...`, `minimax/...`, `mistralai/...`, `moonshotai/...`, `openai/...`, `qwen/...`, `tencent/...`, `x-ai/...`, `z-ai/...` | none: see below |
+| OpenRouter | `OPENROUTER_API_KEY` | `deepseek/...`, `google/...`, `minimax/...`, `mistralai/...`, `moonshotai/...`, `openai/...`, `qwen/...`, `tencent/...`, `x-ai/...`, `z-ai/...` | all, at the cost OpenRouter reports |
 | Ollama, on this machine | none | `gemma4...`, `gpt-oss...`, `qwen3...` | all, at $0 |
 
-What mini can't know is a new model's price. An unlisted Claude model is priced like Opus. An unlisted model from the other providers runs unpriced: `--json` reports `"cost": null`, and `--budget` refuses to start, since a limit it can't measure would never stop anything. Give the prices to fix that: `--prices 1.25,10` is $1.25 per million input tokens and $10 per million output tokens. OpenRouter's models ship without prices because what a request costs depends on which provider OpenRouter sends it to: a test call to GLM 5.3 Flash was billed $0.09 and $0.30 per million tokens, against the $0.036 and $0.08 its model list shows.
+What mini can't know is a new model's price. An unlisted Claude model is priced like Opus. An unlisted model from the other providers runs unpriced: `--json` reports `"cost": null`, and `--budget` refuses to start, since a limit it can't measure would never stop anything. Give the prices to fix that: `--prices 1.25,10` is $1.25 per million input tokens and $10 per million output tokens. OpenRouter's models are priced at what OpenRouter reports it billed for each reply (`"prices": "reported"`), not at a list price, because what a request costs depends on which provider OpenRouter sends it to: a test call to GLM 5.3 Flash was billed $0.09 and $0.30 per million tokens, against the $0.036 and $0.08 its model list shows. A reply that reports no cost leaves the run unpriced.
 
 **OpenRouter names start with the vendor** (`z-ai/glm-5.3`, as on [openrouter.ai/models](https://openrouter.ai/models)), so they never reach a vendor's own API: `deepseek/...` goes to OpenRouter, `deepseek-...` to DeepSeek. The vendors above are the ones at the top of OpenRouter's rankings on 1 December 2026. **A bare name like `qwen3.6` or `gpt-oss:20b`** goes to Ollama on this machine. Start Ollama with the context the entries assume: `OLLAMA_CONTEXT_LENGTH=64000 ollama serve` (see below).
 
@@ -216,7 +216,8 @@ mini --model gemini-4-hydrogen --api chat --key-env GEMINI_API_KEY \
      --base-url https://generativelanguage.googleapis.com/v1beta/openai --window 1048576 --prices 1.5,7.5,0.075
 
 # An OpenRouter model from a vendor without a family
-mini --model meta-llama/llama-3.3-70b-instruct --base-url https://openrouter.ai/api/v1 --api chat --key-env OPENROUTER_API_KEY
+mini --model meta-llama/llama-3.3-70b-instruct --base-url https://openrouter.ai/api/v1 --api chat --key-env OPENROUTER_API_KEY \
+     --prices reported
 ```
 
 | Where the model runs | `--base-url` | `--api` | Key |
@@ -289,7 +290,7 @@ The last column says what a model from another provider gets when a field is lef
 | `max_output` | Most tokens one response may have, thinking included; mini asks for that much | ¼ of `window`, at most 64,000 (Claude: 64,000) |
 | `efforts` | Effort levels the model accepts | none: no effort is sent |
 | `search` | Dollars per web search the provider bills; 0 when it bills only the tokens a search adds | no web search tool |
-| `prices` | Dollars per million tokens: `input`, `output`, `cache_read` (repeated context, often a tenth of input) and `cache_write` (first time context is cached). mini multiplies each request's token counts by these and adds them up, for `--json` and the `--budget` limit. It isn't shown while you work | cost unknown: `null` in `--json`, and `--budget` refuses |
+| `prices` | Dollars per million tokens: `input`, `output`, `cache_read` (repeated context, often a tenth of input) and `cache_write` (first time context is cached). mini multiplies each request's token counts by these and adds them up, for `--json` and the `--budget` limit. It isn't shown while you work. Or `"reported"`: the cost the provider reports with each reply, as OpenRouter does in all three formats | cost unknown: `null` in `--json`, and `--budget` refuses |
 | `prices_over_100k` | Optional higher rates for prompts over 100K tokens (Haiku 5.5 has them) | |
 | `peak_utc`, `off_peak` | Optional off-peak discount: the weekday UTC hours charged in full, and the share of the price outside them. DeepSeek: 01:00–04:00 and 06:00–10:00 UTC, half price the rest of the time and at weekends. Public holidays are priced as weekdays | |
 | `fallbacks` | Claude only: if the model declines partway, the API continues on another model | |
@@ -323,4 +324,4 @@ A full-screen UI, hooks, plugins, a sandbox, checkpoints (use git), forked or pa
 uv run pytest -q
 ```
 
-238 offline tests (234 run on macOS and Linux) against a scripted fake client, scripted Responses and Chat Completions streams, and a real MCP stdio server. They check the invariants above: append-only requests, an answer for every tool call, resume, compaction, interrupts, goal mode, subagent isolation, and which settings a model gets from its family, the file and the flags. `AGENTS.md` has the rules for changing the code.
+239 offline tests (235 run on macOS and Linux) against a scripted fake client, scripted Responses and Chat Completions streams, and a real MCP stdio server. They check the invariants above: append-only requests, an answer for every tool call, resume, compaction, interrupts, goal mode, subagent isolation, and which settings a model gets from its family, the file and the flags. `AGENTS.md` has the rules for changing the code.

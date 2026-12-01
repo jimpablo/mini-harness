@@ -2136,6 +2136,12 @@ def test_with_the_real_sdk_only_a_failure_after_the_stream_starts_gets_retried(w
         assert run(cap)[:2] == ("error", 1)  # 1.0.3 before review: 12 requests
         cut = (200, {}, head + ev("error", {"error": {"type": "overloaded_error", "message": "Overloaded"}}))
         assert run(cut, (200, {}, head), (200, {}, whole)) == ("end_turn", 3, "hi")  # an error event, a cut-off, then whole
+        # OpenRouter's billed cost comes in message_delta, which the SDK's final message doesn't keep
+        monkeypatch.setitem(ml.MODELS, "routed", {"base_url": "http://127.0.0.1:1", "prices": "reported"})
+        billed = whole.replace('"usage": {"output_tokens": 2}', '"usage": {"output_tokens": 2, "cost": 0.0123}')
+        answers[:] = [(200, {}, billed.replace('"model": "claude-haiku-5-5"', '"model": "routed"'))]
+        agent = Agent(str(ws), Session.create(str(ws)), QuietUI(), Approver(auto=True), client=client, model="routed")
+        assert agent.turn("hi") == "end_turn" and agent.cost == pytest.approx(0.0123) and not agent.unpriced
     finally:
         server.shutdown()
 
@@ -2398,7 +2404,7 @@ def test_openrouter_names_and_local_names_find_their_server():
     for name in ("z-ai/glm-5.3", "qwen/qwen3.6-flash", "deepseek/deepseek-v4.1-flash", "openai/gpt-oss-120b"):
         cfg = loop.model_config(name)  # a vendor/ name: OpenRouter's, never the vendor's own API
         assert (cfg["base_url"], cfg["api"], cfg["key"]) == ("https://openrouter.ai/api/v1", "chat", "OPENROUTER_API_KEY")
-        assert cfg["efforts"] == ["low", "medium", "high"] and "prices" not in cfg and "search" not in cfg
+        assert cfg["efforts"] == ["low", "medium", "high"] and cfg["prices"] == "reported" and "search" not in cfg
     for name in ("qwen3.6", "gemma4:26b", "gpt-oss:20b"):  # a bare Ollama name: this machine, no key; not OpenAI's gpt-*
         cfg = loop.model_config(name)
         assert cfg["base_url"] == "http://localhost:11434" and "key" not in cfg and "api" not in cfg
@@ -2468,7 +2474,11 @@ def test_the_command_line_describes_a_model(ws, monkeypatch, capsys):
     monkeypatch.setattr(sys, "argv", ["mini", "--model", "gpt-7", "--prices", "1,8,0.1", "-p", "hi"])
     cli.main()  # prices alone: the rest still comes from the family
     assert seen["cfg"]["api"] == "responses" and seen["cfg"]["prices"]["cache_read"] == 0.1
-    for bad in ("1", "a,b", "1,2,3,4,5"):
+    monkeypatch.setattr(sys, "argv", ["mini", "--model", "meta-llama/x", "--base-url", "https://openrouter.ai/api/v1",
+                                      "--api", "chat", "--prices", "reported", "-p", "hi"])
+    cli.main()  # a model without a family, priced at what OpenRouter bills
+    assert seen["cfg"]["prices"] == "reported"
+    for bad in ("1", "a,b", "1,2,3,4,5", "reported,1"):
         monkeypatch.setattr(sys, "argv", ["mini", "--prices", bad, "-p", "hi"])
         with pytest.raises(SystemExit, match="--prices takes"):
             cli.main()

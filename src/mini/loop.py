@@ -46,7 +46,8 @@ FALLBACK_BETA = "server-side-fallback-2026-07-01"
 def model_config(model: str) -> dict:
     """Settings for a model by name: its own entry over its family's ("gpt-*"; no family: "claude-*"). An entry with a
     different endpoint than its family's stands alone. Another provider's model gets defaults for what it leaves out:
-    no prices means its cost is unknown, no "search" no web search, no "efforts" no effort setting."""
+    no prices means its cost is unknown ("reported": what the provider bills), no "search" no web search, no "efforts"
+    no effort setting."""
     own = MODELS.get(model, {})
     family = MODELS[max((m for m in MODELS if m.endswith("*") and model.startswith(m[:-1])), key=len, default="claude-*")]
     cfg = {**({} if own.get("base_url", family.get("base_url")) != family.get("base_url") else family), **own}
@@ -298,6 +299,8 @@ class Agent:
                                 self.ui.text(ev.delta.text)
                             elif ev.delta.type == "thinking_delta":
                                 self.ui.thinking(ev.delta.thinking)
+                        elif ev.type == "message_delta" and getattr(ev.usage, "cost", None) is not None:  # OpenRouter's
+                            stream.current_message_snapshot.usage.cost = ev.usage.cost  # billed cost; the SDK drops it
                     resp = stream.get_final_message() if ev else None  # no stop reason: cut off, which raises nothing
                     if not (resp and resp.stop_reason):
                         raise anthropic.APIConnectionError(message="the stream ended before the response was complete",
@@ -331,7 +334,10 @@ class Agent:
         for i in (u.iterations or [u]):  # each iteration (compaction, declined attempt, fallback) has its own price
             model = getattr(i, "model", None) or resp.model
             cfg = model_config(model) if model in MODELS else self.cfg  # a fallback target, or this session's model
-            if "prices" not in cfg:  # reported as unknown, never as a cost of $0
+            if cfg.get("prices") == "reported" and isinstance(getattr(i, "cost", None), (int, float)):
+                cost += i.cost  # what the provider says it billed (OpenRouter): its price depends on where it routed
+                continue
+            if not isinstance(cfg.get("prices"), dict):  # reported as unknown, never as a cost of $0
                 self.unpriced = True
                 continue
             prompt = n(i.input_tokens) + n(i.cache_read_input_tokens) + n(getattr(i, "cache_creation_input_tokens", 0))

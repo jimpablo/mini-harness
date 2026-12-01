@@ -91,7 +91,7 @@ def to_message(r, model) -> BetaMessage:
     usage = {"input_tokens": (u.get("input_tokens") or 0) - read - wrote,  # OpenAI counts cached tokens in input
              "output_tokens": u.get("output_tokens") or 0, "cache_read_input_tokens": read,
              "cache_creation_input_tokens": wrote, "server_tool_use": {"web_search_requests": billed if billed is not None
-                 else sum(b["item"].get("type") == "web_search_call" for b in blocks)}}
+                 else sum(b["item"].get("type") == "web_search_call" for b in blocks)}, "cost": u.get("cost")}  # OpenRouter
     # construct, not validate: the blocks carry the extra "item", and usage lacks Claude-only fields
     return BetaMessage.construct(id=r.get("id", ""), type="message", role="assistant", model=r.get("model") or model,
                                  content=blocks, stop_reason=stop, stop_sequence=None, usage=usage)
