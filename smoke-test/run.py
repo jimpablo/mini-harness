@@ -1,6 +1,6 @@
 """Smoke test: run each task in a fresh copy of its folder, in mini and in Claude Code, and record the results.
 
-Usage: uv run python smoke-test/run.py [--harness mini|mini-deepseek|claude|both] [--runs N] [--only id,id]
+Usage: uv run python smoke-test/run.py [--harness mini|mini-deepseek|claude|both] [--model M] [--runs N] [--only id,id]
 Writes one JSON line per run to smoke-test/results.jsonl.
 """
 import argparse
@@ -51,6 +51,7 @@ def run_claude(task, work, env):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--harness", default="both", choices=["mini", "mini-deepseek", "claude", "both"])
+    ap.add_argument("--model", help="mini's model (default: models.json's main; mini-deepseek: deepseek-flash)")
     ap.add_argument("--runs", type=int, default=1)
     ap.add_argument("--only")
     args = ap.parse_args()
@@ -66,11 +67,11 @@ def main():
                 env = {**os.environ, "PATH": VENV_BIN + os.pathsep + os.environ["PATH"],
                        "MINI_HOME": str(ROOT / ".runs" / "home"), **task.get("env", {})}
                 t0 = time.time()
-                res = (run_claude(task, work, env) if h == "claude" else
-                       run_mini(task, work, env, "deepseek-flash" if h == "mini-deepseek" else None))
+                model = None if h == "claude" else "deepseek-flash" if h == "mini-deepseek" else args.model
+                res = run_claude(task, work, env) if h == "claude" else run_mini(task, work, env, model)
                 secs = round(time.time() - t0, 1)
                 ok = subprocess.run(task["check"], shell=True, cwd=work, env=env, capture_output=True).returncode == 0
-                row = {"task": task["id"], "harness": h, "run": n, "passed": ok, "seconds": secs, **res,
+                row = {"task": task["id"], "harness": h, **({"model": model} if model else {}), "run": n, "passed": ok, "seconds": secs, **res,
                        "workdir": str(work)}
                 print(json.dumps(row), flush=True)
                 with (ROOT / "results.jsonl").open("a") as f:

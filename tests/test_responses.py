@@ -1,0 +1,198 @@
+"""The Responses adapter, offline: urlopen is replaced by scripted server-sent event streams."""
+import io
+import json
+import urllib.error
+
+import pytest
+
+from mini import loop, responses
+from mini.loop import Agent
+from mini.session import Session
+from mini.tools import Approver
+
+from fake import QuietUI
+from test_mini import ws  # noqa: F401  (the fixture)
+
+MODEL = "gpt-6.2-sol"
+
+
+def reasoning(enc="enc", summary="thought"):
+    return {"id": f"rs_{enc}", "type": "reasoning", "summary": [{"type": "summary_text", "text": summary}],
+            "encrypted_content": enc}
+
+
+def msg(text, phase="final_answer"):
+    return {"id": "msg_1", "type": "message", "role": "assistant", "status": "completed", "phase": phase,
+            "content": [{"type": "output_text", "text": text, "annotations": []}]}
+
+
+def call(name, args, cid="call_1", raw=None):
+    return {"id": f"fc_{cid}", "type": "function_call", "call_id": cid, "name": name, "status": "completed",
+            "arguments": raw if raw is not None else json.dumps(args)}
+
+
+def usage(inp=1000, out=50, cached=0):
+    return {"input_tokens": inp, "input_tokens_details": {"cached_tokens": cached}, "output_tokens": out}
+
+
+def sse(*items, status="completed", reason=None, u=None, deltas=(), end=True):
+    """One streamed response, as lines: text deltas, then the final response holding `items`."""
+    final = {"id": "resp_1", "model": MODEL, "status": status, "output": list(items), "usage": u or usage(),
+             "incomplete_details": {"reason": reason} if reason else None}
+    events = [{"type": "response.created"}] + [{"type": "response.output_text.delta", "delta": d} for d in deltas]
+    events += [{"type": f"response.{status}", "response": final}] if end else []
+    return [line.encode() for e in events for line in (f"event: {e['type']}\n", f"data: {json.dumps(e)}\n", "\n")]
+
+
+class Stream:
+    def __init__(self, lines, error=None):
+        self.lines, self.error = lines, error
+
+    def __iter__(self):
+        yield from self.lines
+        if self.error:
+            raise self.error
+
+    def close(self):
+        pass
+
+
+@pytest.fixture
+def http(monkeypatch):
+    """Scripted urlopen: each item is a list of lines, a Stream, or an exception. Records the request bodies."""
+    state = {"script": [], "bodies": [], "headers": []}
+
+    def urlopen(req, timeout=None):
+        state["bodies"].append(json.loads(req.data))
+        state["headers"].append(dict(req.header_items()))
+        item = state["script"].pop(0)
+        if isinstance(item, BaseException):
+            raise item
+        return item if isinstance(item, Stream) else Stream(item)
+    monkeypatch.setattr(responses.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(responses.time, "sleep", lambda s: None)
+    monkeypatch.setattr(loop.time, "sleep", lambda s: None)
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-openai")
+    return state
+
+
+def gpt(ws, http, script, session=None):
+    http["script"] = list(script)
+    ui = QuietUI()
+    return Agent(str(ws), session or Session.create(str(ws)), ui, Approver(auto=True), model=MODEL), ui
+
+
+def test_tool_loop_sends_items_back_verbatim_and_is_append_only(ws, http):
+    (ws / "a.txt").write_text("hello\n")
+    first = [reasoning("enc1"), msg("Reading it.", "commentary"), call("read", {"path": "a.txt"})]
+    agent, _ = gpt(ws, http, [sse(*first), sse(reasoning("enc2"), msg("done"))])
+    assert agent.turn("read a.txt") == "end_turn"
+    b0, b1 = http["bodies"]
+    assert http["headers"][0]["Authorization"] == "Bearer sk-openai"
+    assert b0["model"] == MODEL and b0["store"] is False and b0["stream"] is True
+    assert b0["instructions"] == agent.system and b0["max_output_tokens"] == 128000
+    assert b0["reasoning"] == {"summary": "auto", "effort": "high"}
+    assert b0["input"] == [{"role": "user", "content": "read a.txt"}]
+    tools = {t.get("name", t["type"]): t for t in b0["tools"]}
+    assert tools["read"]["type"] == "function" and tools["read"]["strict"] is False
+    assert tools["read"]["parameters"]["properties"]["path"] and tools["web_search"] == {"type": "web_search"}
+    # the reply's items go back exactly as returned (encrypted reasoning, phase, ids), then the result
+    assert b1["input"][1:4] == first
+    assert b1["input"][4]["type"] == "function_call_output" and b1["input"][4]["call_id"] == "call_1"
+    assert "hello" in b1["input"][4]["output"]
+    assert b1["input"][:1] == b0["input"] and b1["instructions"] == b0["instructions"] and b1["tools"] == b0["tools"]
+    assert [b["type"] for b in agent.messages[1]["content"]] == ["thinking", "text", "tool_use"]
+    assert agent.final_text() == "done"
+
+
+def test_resume_replays_the_items_from_the_session_file(ws, http):
+    agent, _ = gpt(ws, http, [sse(reasoning("enc1"), msg("one"))])
+    agent.turn("hi")
+    again, _ = gpt(ws, http, [sse(msg("two"))], session=Session(agent.session.path))
+    again.turn("again")
+    b0, b1 = http["bodies"]
+    assert b1["input"][:3] == b0["input"] + [reasoning("enc1"), msg("one")]
+    assert b1["input"][3] == {"role": "user", "content": "again"}
+
+
+def test_usage_cost_and_web_search(ws, http):
+    search = {"id": "ws_1", "type": "web_search_call", "status": "completed", "action": {"query": "x"}}
+    agent, _ = gpt(ws, http, [sse(search, msg("found"), u=usage(inp=10_000, out=1000, cached=8000))])
+    agent.turn("search")
+    assert agent.cost == pytest.approx((2000 * 2 + 8000 * 0.10 + 1000 * 10) / 1e6 + 0.01)
+    assert agent.last_context == 11_000
+    # the search call stays in the transcript, to go back with the reasoning around it
+    assert agent.messages[1]["content"][0]["item"] == search
+
+
+def test_cut_off_call_is_answered_and_the_model_told(ws, http):
+    cut = call("write", None, raw='{"path": "a.t')
+    agent, _ = gpt(ws, http, [sse(cut, status="incomplete", reason="max_output_tokens"), sse(msg("ok"))])
+    assert agent.turn("write a file") == "end_turn"
+    out, note = http["bodies"][1]["input"][2:4]
+    assert out["type"] == "function_call_output" and "Not run" in out["output"]
+    assert note["role"] == "user" and "inside a tool call" in note["content"][0]["text"]
+    assert not (ws / "a.t").exists()
+
+
+def test_images_in_tool_results_and_system_notes():
+    png = {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "AAAA"}}
+    items = responses.to_input([
+        {"role": "user", "content": "look"},
+        {"role": "assistant", "content": [{"type": "text", "text": "(interrupted by the user)"}]},
+        {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "call_9",
+                                      "content": [{"type": "text", "text": "a.png"}, png]}]},
+        {"role": "system", "content": "Goal mode is off."}])
+    assert items[1] == {"role": "assistant", "content": "(interrupted by the user)"}  # mini's own placeholder
+    assert items[2]["output"] == [{"type": "input_text", "text": "a.png"},
+                                  {"type": "input_image", "image_url": "data:image/png;base64,AAAA"}]
+    assert items[3] == {"role": "system", "content": "Goal mode is off."}
+
+
+def test_busy_server_is_retried_and_a_bad_request_is_not(ws, http):
+    busy = urllib.error.HTTPError("u", 429, "busy", {"retry-after": "1"}, io.BytesIO(b"{}"))
+    agent, ui = gpt(ws, http, [busy, sse(msg("hi"))])
+    assert agent.turn("hi") == "end_turn" and len(http["bodies"]) == 2
+    bad = urllib.error.HTTPError("u", 400, "bad", {}, io.BytesIO(b'{"error": {"message": "nope"}}'))
+    http["script"] = [bad]
+    assert agent.turn("again") == "error"
+    assert "HTTP 400" in ui.warnings[-1] and "nope" in ui.warnings[-1] and len(http["bodies"]) == 3
+    assert agent.messages[-1] == {"role": "assistant", "content": [{"type": "text", "text": "(request failed: RuntimeError)"}]}
+
+
+def test_broken_or_unfinished_stream_is_retried_without_a_trace(ws, http):
+    half = Stream(sse(msg("x"), end=False, deltas=["par"]), ConnectionResetError("reset"))
+    agent, ui = gpt(ws, http, [half, sse(msg("hi"), end=False), sse(msg("whole"))])
+    assert agent.turn("hi") == "end_turn"
+    assert len(http["bodies"]) == 3 and len(ui.warnings) == 2
+    assert [m["role"] for m in agent.messages] == ["user", "assistant"] and agent.final_text() == "whole"
+
+
+def test_failed_response_retries_only_server_errors(ws, http):
+    def failed(code):
+        return [f"data: {json.dumps({'type': 'response.failed', 'response': {'error': {'code': code, 'message': 'm'}}})}\n".encode()]
+    agent, ui = gpt(ws, http, [failed("server_error"), sse(msg("ok"))])
+    assert agent.turn("hi") == "end_turn"
+    http["script"] = [failed("invalid_prompt")]
+    assert agent.turn("again") == "error" and len(http["bodies"]) == 3
+
+
+def test_compaction_asks_the_model_for_a_summary(ws, http):
+    agent, _ = gpt(ws, http, [sse(msg("one")), sse(reasoning(), msg("SUMMARY: said one"))])
+    agent.turn("hi")
+    assert agent.compact()
+    ask = http["bodies"][1]["input"][-1]
+    assert ask["role"] == "user" and "Context is full" in ask["content"][0]["text"]
+    assert http["bodies"][1]["reasoning"] == {"summary": "auto"}  # no effort asked: the model's default
+    assert "SUMMARY: said one" in agent.messages[0]["content"]
+
+
+def test_needs_its_own_key(ws, monkeypatch):
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-secret")
+    with pytest.raises(RuntimeError, match="OPENAI_API_KEY"):
+        Agent(str(ws), Session.create(str(ws)), QuietUI(), Approver(), model=MODEL)
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-openai")
+    a = Agent(str(ws), Session.create(str(ws)), QuietUI(), Approver(), model=MODEL)
+    assert isinstance(a.client, responses.Client)
+    assert a.client.api_key == "sk-openai" and a.client.base_url == "https://api.openai.com/v1"

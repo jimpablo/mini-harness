@@ -3,9 +3,9 @@
 
 # mini
 
-An agent harness built for teaching: about 1,400 lines of Python and two dependencies, small enough to read in one sitting.
+An agent harness built for teaching: a core of about 1,400 lines of Python and two dependencies, small enough to read in one sitting.
 
-Other minimal harnesses exist, but none has goal mode, permissions, skills and MCP servers. I wanted a fully working one to explain how a harness is built, down to Anthropic's server-side compaction. That's why it runs on Claude and on other models that speak Anthropic's message format.
+Other minimal harnesses exist, but none has goal mode, permissions, skills and MCP servers. I wanted a fully working one to explain how a harness is built, down to Anthropic's server-side compaction. That's why it's built around Claude's API. It also runs other models: those that speak Anthropic's message format, such as DeepSeek, and those behind OpenAI's Responses format, such as GPT and Grok.
 
 It has a tool loop, five local tools plus web search, sessions you can resume, compaction, Agent Skills, MCP servers, subagents, a `/goal` mode with an independent reviewer, permission prompts with an optional AI judge, and memory kept in markdown files.
 
@@ -31,7 +31,7 @@ As of November 2026. Pi is built to be extended; mini is built to be read.
 
 | | **Mini Harness** | mini-swe-agent | nanocode | Pi | Codex CLI | Claude Code |
 |---|---|---|---|---|---|---|
-| Code | ~1,400 lines (Python) | ~4,000 lines (Python) | ~220 lines (one Python file) | ~115K lines (TypeScript; loop alone ~1,800) | ~1.4M lines (Rust) |  |
+| Code | ~1,400 lines (Python, core) | ~4,000 lines (Python) | ~220 lines (one Python file) | ~115K lines (TypeScript; loop alone ~1,800) | ~1.4M lines (Rust) |  |
 | Dependencies | 2 (anthropic, mcp) | 14 (litellm, pydantic, textual...) | 0 (standard library) | 22 (5 are its own packages) | 77 (52 are its own crates) |  |
 | Tools | 5 + web search (+ subagent, ask user, goal done) | bash only | 6 | 4 (+6 optional) | many | many |
 | Sessions | yes | no | no | yes, branching | yes, branching | yes, branching |
@@ -105,6 +105,8 @@ mini reads its keys from environment variables. Only the first is required.
 | `ANTHROPIC_API_KEY` | Claude models (required for the default setup) | [console.anthropic.com](https://console.anthropic.com/settings/keys) |
 | `OPENROUTER_API_KEY` | The permission judge, Jev. With this key set, Jev approves risky actions it's sure about and asks you only when it isn't | [openrouter.ai/keys](https://openrouter.ai/keys) |
 | `DEEPSEEK_API_KEY` | DeepSeek models (`--model deepseek-flash`) | [platform.deepseek.com](https://platform.deepseek.com/api_keys) |
+| `OPENAI_API_KEY` | OpenAI's GPT models (`--model gpt-6.2-sol`) | [platform.openai.com](https://platform.openai.com/api-keys) |
+| `XAI_API_KEY` | xAI's Grok models (`--model grok-4.7`) | [console.x.ai](https://console.x.ai) |
 
 Set them once, so every new terminal has them:
 
@@ -217,11 +219,14 @@ Every model setting lives in one file, [`src/mini/models.json`](src/mini/models.
 | `search` | Dollars per web search |
 | `efforts` | Effort levels the model accepts |
 | `fallbacks` | Claude only: if the model declines partway, the API continues on another model |
-| `base_url`, `key` | Only for non-Claude models: the provider's Anthropic-format endpoint, and the name of the environment variable that holds its key (never the key itself) |
+| `base_url`, `key` | Only for non-Claude models: the provider's endpoint, and the name of the environment variable that holds its key (never the key itself) |
+| `api` | `"responses"` when the endpoint speaks OpenAI's Responses format; without it, Anthropic's Messages format |
 
 **A new Claude model** needs one entry with its `prices`; everything else comes from `"claude-*"`. An unlisted Claude model still runs (`--model claude-<name>`) at the default prices. When names change, edit `main`, `subagent` and `subagent_cheap`.
 
-**Any other model** must serve Anthropic's Messages format (DeepSeek, Kimi, GLM and others offer such an endpoint) and needs every field, including `base_url` and `key`. It runs the same loop, tools and sessions, with three differences: no thinking-block binding, betas or fallbacks are sent; mini summarizes the conversation itself instead of the server; and subagents run on the same model. DeepSeek V4.1 Flash ships as `deepseek-flash`. OpenAI-format endpoints aren't supported; they'd need a translation layer for messages, tools and thinking.
+**Any other model** must serve Anthropic's Messages format (DeepSeek, Kimi, GLM and others offer such an endpoint) or OpenAI's Responses format (OpenAI and xAI do), and needs every field, including `base_url` and `key`. It runs the same loop, tools and sessions, with three differences: no thinking-block binding, betas or fallbacks are sent; mini summarizes the conversation itself instead of the server; and subagents run on the same model. DeepSeek V4.1 Flash ships as `deepseek-flash`, GPT-6.2 Sol as `gpt-6.2-sol` and Grok 4.7 as `grok-4.7`. Their `compact_at` sits below the prompt size at which OpenAI (272K) and xAI (200K) switch to long-context rates, which mini doesn't price. Endpoints that speak only Chat Completions, Google's Gemini endpoint among them, aren't supported.
+
+**The Responses format** goes through [`src/mini/responses.py`](src/mini/responses.py), which translates each request and reply and isn't counted in the core. The transcript stays in Anthropic's format, and each block also keeps the item the API returned. That item goes back unchanged on the next request, encrypted reasoning included, so nothing is stored at OpenAI or xAI (`store: false`) and the history stays append-only.
 
 ## How it works
 
@@ -236,7 +241,7 @@ Every model setting lives in one file, [`src/mini/models.json`](src/mini/models.
 
 ## Left out on purpose
 
-A full-screen UI, hooks, plugins, a sandbox, checkpoints (use git), forked or parallel subagents, OpenAI-format providers, switching models mid-session, and editor integration.
+A full-screen UI, hooks, plugins, a sandbox, checkpoints (use git), forked or parallel subagents, providers that speak only Chat Completions, switching models mid-session, and editor integration.
 
 ## Tests
 
@@ -244,4 +249,4 @@ A full-screen UI, hooks, plugins, a sandbox, checkpoints (use git), forked or pa
 uv run pytest -q
 ```
 
-185 offline tests (181 run on macOS and Linux) against a scripted fake client and a real MCP stdio server. They check the invariants above: append-only requests, an answer for every tool call, resume, compaction, interrupts, goal mode, subagent isolation. `AGENTS.md` has the rules for changing the code.
+214 offline tests (210 run on macOS and Linux) against a scripted fake client, scripted Responses streams and a real MCP stdio server. They check the invariants above: append-only requests, an answer for every tool call, resume, compaction, interrupts, goal mode, subagent isolation. `AGENTS.md` has the rules for changing the code.

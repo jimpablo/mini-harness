@@ -12,7 +12,7 @@ check, run headless against a real model. Not a benchmark of other harnesses (th
 | goal | implements `slugify` in goal mode, with the tests as the verifier |
 | compaction | reads six modules with a tiny compaction threshold, then totals their constants correctly |
 
-    uv run python smoke-test/run.py --harness mini          # or mini-deepseek, claude, both; --runs N; --only id,id
+    uv run python smoke-test/run.py --harness mini          # or mini-deepseek, claude, both; --model M; --runs N; --only id,id
 
 Each run copies the task to a temp folder, runs the harness, runs the task's check and appends one line to
 `results.jsonl`.

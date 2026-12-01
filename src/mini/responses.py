@@ -1,0 +1,180 @@
+"""OpenAI's Responses API behind the part of the Anthropic client the loop uses, for GPT models, Grok and others.
+
+The transcript stays in Anthropic's format. Each item the API returns becomes one block that also keeps the item
+itself under "item", and the next request sends that item back exactly as returned: encrypted reasoning, the
+message's phase, ids. That is how OpenAI's guide says to keep reasoning without stored responses (store: false).
+Blocks mini wrote itself (placeholders, summaries) and user turns are translated.
+"""
+import http.client
+import json
+import time
+import urllib.error
+import urllib.request
+from types import SimpleNamespace
+
+import anthropic
+from anthropic.types.beta import BetaMessage
+
+STOP = {"max_output_tokens": "max_tokens", "content_filter": "refusal"}  # why an incomplete response ended
+
+
+def parts(blocks) -> list[dict]:
+    """Text and images as input content."""
+    return [{"type": "input_text", "text": b["text"]} if b["type"] == "text" else
+            {"type": "input_image", "image_url": f"data:{b['source']['media_type']};base64,{b['source']['data']}"}
+            for b in blocks if b["type"] in ("text", "image")]
+
+
+def to_input(messages) -> list[dict]:
+    out = []
+    for m in messages:
+        c = m["content"]
+        if isinstance(c, str):  # the user's words, a harness note (role system), a summary
+            out.append({"role": m["role"], "content": c})
+        elif m["role"] == "assistant":
+            out += [b["item"] if "item" in b else {"role": "assistant", "content": b["text"]}
+                    for b in c if "item" in b or b["type"] == "text"]  # no item: mini's own placeholder
+        else:
+            for b in c:
+                if b["type"] == "tool_result":
+                    r = b.get("content", "")
+                    out.append({"type": "function_call_output", "call_id": b["tool_use_id"],
+                                "output": r if isinstance(r, str) else parts(r)})
+            if rest := parts(c):  # text after the results, such as a note on a cut-off reply
+                out.append({"role": m["role"], "content": rest})
+    return out
+
+
+def to_tool(t) -> dict:
+    if t.get("type", "").startswith("web_search"):
+        return {"type": "web_search"}
+    # not strict: strict schemas must list every property as required, and mini's have optional ones
+    return {"type": "function", "name": t["name"], "description": t.get("description", ""),
+            "parameters": t["input_schema"], "strict": False}
+
+
+def to_body(kw) -> dict:
+    system = kw["system"] if isinstance(kw["system"], str) else "\n\n".join(b["text"] for b in kw["system"])
+    reasoning = {"summary": "auto", **({"effort": kw["output_config"]["effort"]} if "output_config" in kw else {})}
+    return {"model": kw["model"], "instructions": system, "input": to_input(kw["messages"]),
+            "tools": [to_tool(t) for t in kw.get("tools", [])], "max_output_tokens": kw["max_tokens"],
+            "reasoning": reasoning, "include": ["reasoning.encrypted_content"], "store": False, "stream": True}
+
+
+def to_message(r, model) -> BetaMessage:
+    blocks = []
+    for it in r.get("output") or []:
+        if it.get("type") == "message":
+            text = "".join(p.get("text") or p.get("refusal") or "" for p in it.get("content") or [])
+            blocks.append({"type": "text", "text": text, "item": it})
+        elif it.get("type") == "function_call":
+            try:
+                args = json.loads(it.get("arguments") or "{}")
+            except ValueError:  # cut off mid-call: the loop answers it with an error
+                args = {}
+            blocks.append({"type": "tool_use", "id": it["call_id"], "name": it["name"], "item": it,
+                           "input": args if isinstance(args, dict) else {}})
+        else:  # reasoning, a web search, anything else: opaque to mini, kept to send back
+            blocks.append({"type": "thinking", "signature": "", "item": it,
+                           "thinking": "\n\n".join(s.get("text", "") for s in it.get("summary") or [])})
+    if r.get("status") == "incomplete":
+        stop = STOP.get((r.get("incomplete_details") or {}).get("reason"), "end_turn")
+    else:
+        stop = "tool_use" if any(b["type"] == "tool_use" for b in blocks) else "end_turn"
+    u = r.get("usage") or {}
+    cached = u.get("input_tokens_details") or {}
+    read, wrote = cached.get("cached_tokens") or 0, cached.get("cache_write_tokens") or 0
+    usage = {"input_tokens": (u.get("input_tokens") or 0) - read - wrote,  # OpenAI counts cached tokens in input
+             "output_tokens": u.get("output_tokens") or 0, "cache_read_input_tokens": read,
+             "cache_creation_input_tokens": wrote, "server_tool_use": {"web_search_requests": sum(
+                 b["item"].get("type") == "web_search_call" for b in blocks)}}
+    # construct, not validate: the blocks carry the extra "item", and usage lacks Claude-only fields
+    return BetaMessage.construct(id=r.get("id", ""), type="message", role="assistant", model=r.get("model") or model,
+                                 content=blocks, stop_reason=stop, stop_sequence=None, usage=usage)
+
+
+def failed(error) -> Exception:
+    """A response that failed mid-stream: a busy or failing server is worth another try, anything else isn't."""
+    code, msg = str(error.get("code") or error.get("type") or ""), f"{error.get('code')}: {error.get('message')}"
+    if any(w in code for w in ("server", "rate", "overload", "timeout")):
+        return anthropic.APIConnectionError(message=msg, request=None)
+    return RuntimeError(msg)
+
+
+class Stream:
+    response = SimpleNamespace(request=None)  # what the loop's error for a cut-off stream needs
+
+    def __init__(self, client, kw):
+        self.client, self.kw, self.final = client, kw, None
+
+    def __enter__(self):
+        self.r = self.client.send(to_body(self.kw))
+        return self
+
+    def __exit__(self, *exc):
+        self.r.close()
+        return False
+
+    def __iter__(self):
+        """Server-sent events, mapped to the two deltas the loop shows. Every event is yielded, so the loop knows
+        the stream started even when a reply has no text."""
+        try:
+            for line in self.r:
+                data = line[5:].strip() if line.startswith(b"data:") else b""
+                if not data or data == b"[DONE]":
+                    continue
+                ev = json.loads(data)
+                t = ev.get("type", "")
+                if t == "response.output_text.delta":
+                    yield SimpleNamespace(type="content_block_delta", delta=SimpleNamespace(type="text_delta", text=ev["delta"]))
+                elif t == "response.reasoning_summary_text.delta":
+                    yield SimpleNamespace(type="content_block_delta",
+                                          delta=SimpleNamespace(type="thinking_delta", thinking=ev["delta"]))
+                elif t in ("response.failed", "error"):
+                    raise failed((ev.get("response") or {}).get("error") or ev.get("error") or ev)
+                else:
+                    if t in ("response.completed", "response.incomplete"):
+                        self.final = ev["response"]
+                    yield SimpleNamespace(type=t)
+        except (OSError, http.client.HTTPException) as e:  # the connection broke: the loop tries again
+            raise anthropic.APIConnectionError(message=f"the stream broke: {e}", request=None) from e
+
+    def get_final_message(self):
+        return self.final and to_message(self.final, self.kw["model"])
+
+
+class Client:
+    """Stands in for anthropic.Anthropic: the loop calls client.beta.messages.stream() and .create()."""
+    def __init__(self, base_url, api_key):
+        self.base_url, self.api_key = base_url.rstrip("/"), api_key
+        self.beta = SimpleNamespace(messages=self)
+
+    def stream(self, **kw):
+        return Stream(self, kw)
+
+    def create(self, **kw):
+        with self.stream(**kw) as s:
+            for _ in s:
+                pass
+            msg = s.get_final_message()
+        if not msg:
+            raise anthropic.APIConnectionError(message="the stream ended before the response was complete", request=None)
+        return msg
+
+    def send(self, body):
+        """Like the Anthropic SDK, try twice more when the server is busy or failing, then give up."""
+        req = urllib.request.Request(self.base_url + "/responses", json.dumps(body).encode(), {
+            "Content-Type": "application/json", "Authorization": f"Bearer {self.api_key}"})
+        for wait in (2, 8, 0):
+            try:
+                return urllib.request.urlopen(req, timeout=600)
+            except urllib.error.HTTPError as e:  # before OSError: it is one
+                detail = e.read().decode(errors="replace")[:2000]
+                if not wait or not (e.code == 429 or e.code >= 500):
+                    raise RuntimeError(f"HTTP {e.code} from {self.base_url}: {detail}") from None
+                after = e.headers.get("retry-after", "")
+                wait = min(float(after), 60) if after.replace(".", "", 1).isdigit() else wait
+            except (OSError, http.client.HTTPException) as e:
+                if not wait:
+                    raise anthropic.APIConnectionError(message=f"{type(e).__name__}: {e}", request=None) from e
+            time.sleep(wait)

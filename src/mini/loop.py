@@ -20,13 +20,15 @@ from pathlib import Path
 
 import anthropic
 
+from . import responses
 from .context import build_system
 from .session import HOME, Session
 from .tools import CONTROL, SCHEMAS, WEB_SEARCH, LocalTools, ToolError, approval, run_shell, schema, truncate
 
 # Models, prices and limits live in models.json next to this file; ~/.mini/models.json overrides or adds entries.
 # "claude-*" holds the defaults for any Claude model. An entry with a "base_url" is another provider's
-# Anthropic-format endpoint: no server-side compaction or fallbacks there, so mini summarizes on its own.
+# Anthropic-format endpoint, or with "api": "responses" an OpenAI Responses endpoint (responses.py): no server-side
+# compaction or fallbacks there, so mini summarizes on its own.
 CONFIG = json.loads(Path(__file__).with_name("models.json").read_text(encoding="utf-8"))
 if (HOME / "models.json").exists():
     mine = json.loads((HOME / "models.json").read_text(encoding="utf-8"))
@@ -197,8 +199,12 @@ class Agent:
         self.window, self.efforts, self.search_price = cfg["window"], tuple(cfg["efforts"]), cfg["search"]
         if self.effort not in self.efforts:  # e.g. a subagent's "medium" on DeepSeek
             self.effort = "low" if sub else "high"
-        self.client = client or (anthropic.Anthropic(base_url=self.other["base_url"], api_key=os.environ[
-            self.other["key"]]) if self.other else anthropic.Anthropic())
+        if client or not self.other:
+            self.client = client or anthropic.Anthropic()
+        elif self.other.get("api") == "responses":  # OpenAI's format: GPT models, Grok
+            self.client = responses.Client(self.other["base_url"], os.environ[self.other["key"]])
+        else:
+            self.client = anthropic.Anthropic(base_url=self.other["base_url"], api_key=os.environ[self.other["key"]])
 
     # --- transcript -------------------------------------------------------
     def add(self, message: dict, harness=False):
