@@ -26,7 +26,7 @@ def run_mini(task, work, env, model=None):
     else:
         cmd += ["-p", task["prompt"]]
     r = subprocess.run(cmd, cwd=work, env=env, capture_output=True, text=True, timeout=1800)
-    last = (r.stdout.strip().splitlines() or ["{}"])[-1]
+    last = (r.stdout.strip().splitlines() or [""])[-1]  # nothing printed: it failed before answering, keep stderr
     try:
         out = json.loads(last)
     except json.JSONDecodeError:

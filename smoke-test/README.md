@@ -15,4 +15,4 @@ check, run headless against a real model. Not a benchmark of other harnesses (th
     uv run python smoke-test/run.py --harness mini          # or mini-deepseek, claude, both; --model M; --runs N; --only id,id
 
 Each run copies the task to a temp folder, runs the harness, runs the task's check and appends one line to
-`results.jsonl`.
+`results.jsonl`. A run passes when the harness finishes without an error and the check passes.

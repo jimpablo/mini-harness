@@ -39,7 +39,7 @@ Quick live check (needs `ANTHROPIC_API_KEY`, or another model's key with its `--
 cd /some/scratch/dir && uv run --project /path/to/mini-harness mini --model claude-haiku-5-5 -p "list the files here"
 ```
 
-After a change to the loop, the tools or the prompt, also run the smoke test: five real tasks, about 2 minutes and $0.60 on the default Claude model (`--harness mini-deepseek`: about 2 cents). `--model` runs it on another model. Every task should pass; read the new lines in `smoke-test/results.jsonl`.
+After a change to the loop, the tools or the prompt, also run the smoke test: five real tasks, about 2 minutes and $0.60 on the default Claude model (`--harness mini-deepseek`: about 2 cents). `--model` runs it on another model (`gpt-6.2-sol`: about $0.22, `grok-4.7`: $0.30 to $0.36). Every task should pass; read the new lines in `smoke-test/results.jsonl`.
 
 ```
 uv run python smoke-test/run.py --harness mini
