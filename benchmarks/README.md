@@ -8,5 +8,6 @@ Results of Mini Harness against other agent harnesses on public benchmarks, one 
 | Terminal-Bench 2.1 | DeepSeek V4.1 Flash 1017 | 89 × 3 | 9 | [terminal-bench-2.1--deepseek-v4.1-flash-1017](terminal-bench-2.1--deepseek-v4.1-flash-1017/) |
 | Terminal-Bench 2.0 sample | Claude Haiku 5.5 | 10 × 5 | 8 | [terminal-bench-2.0-sample--claude-haiku-5.5](terminal-bench-2.0-sample--claude-haiku-5.5/) |
 | Terminal-Bench 2.0 sample | DeepSeek V4.1 Flash 1017 | 10 × 5 | 8 | [terminal-bench-2.0-sample--deepseek-v4.1-flash-1017](terminal-bench-2.0-sample--deepseek-v4.1-flash-1017/) |
-| Bug Hunt Bench | DeepSeek V4.1 Flash 1017 | 105 bugs × 5 | 10 | [bug-hunt-bench--deepseek-v4.1-flash-1017](bug-hunt-bench--deepseek-v4.1-flash-1017/) |
-| Bug Hunt Bench | Amazon Ergo 1.0 | 105 bugs × 1–3 | 4 | [bug-hunt-bench--amazon-ergo-1.0](bug-hunt-bench--amazon-ergo-1.0/) |
+
+Bug Hunt Bench harness comparisons, Mini Harness included (DeepSeek V4.1 Flash 1017, Amazon Ergo 1.0), live with the
+benchmark: [phuryn/bug-hunt-bench/results/harness-comparisons](https://github.com/phuryn/bug-hunt-bench/tree/main/results/harness-comparisons).
