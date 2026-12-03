@@ -129,6 +129,22 @@ def configure_model(args, name):
         MODELS[name] = {**MODELS.get(name, {}), **{k: v for k, v in given.items() if v is not None}}
 
 
+def approve_project_mcp(path, servers):
+    print(f"Start MCP servers from {json.dumps(str(path))}?", file=sys.stderr)
+    for name, spec in servers.items():
+        args = spec.get("args", [])
+        argv = [spec["command"], *(args if isinstance(args, list) else [args])]
+        env = spec.get("env") if isinstance(spec.get("env"), dict) else {}  # NODE_OPTIONS, LD_PRELOAD... can change what runs
+        print(f"  {json.dumps(name)}: {json.dumps(argv)}" + (f" with env {', '.join(map(str, env))}" if env else ""),
+              file=sys.stderr)
+    print("Approve this file and remember it? [y/N] ", end="", file=sys.stderr, flush=True)
+    try:
+        return input().strip().lower() in ("y", "yes")
+    except (EOFError, KeyboardInterrupt):
+        print(file=sys.stderr)
+        return False
+
+
 def main():
     p = argparse.ArgumentParser(prog="mini", description="A minimal agent harness.")
     p.add_argument("-p", "--prompt", help="run one prompt headless and print the answer")
@@ -179,14 +195,12 @@ def main():
         return print(*claude, *[m for m in MODELS if other(m)], sep="\n")
 
     cwd = os.getcwd()
-    headless = bool(args.prompt or args.goal)
+    headless = args.prompt is not None or args.goal is not None
     ui = UI(silent=headless and args.json)
     # Jev by default when its key is there, but a headless run only uses it when asked: nobody watches it.
     mode = args.permissions or ("judge" if os.environ.get("OPENROUTER_API_KEY") and not headless else "ask")
     approver = Approver(auto=mode == "yes", interactive=not headless, allow=args.allow, use_judge=mode == "judge")
-    hub, skills = MCPHub(cwd), find_skills(cwd)
-    for e in hub.errors:
-        ui.warn(f"MCP {e}")
+    hub, skills = None, find_skills(cwd)
 
     session = None
     if args.cont or args.resume:
@@ -197,7 +211,21 @@ def main():
     configure_model(args, meta.get("model") or args.model or MAIN_MODEL)
 
     def new(s, model=None):
-        agent = Agent(cwd, s, ui, approver, hub=hub, skills=skills, model=model or args.model, effort=args.effort or "high")
+        nonlocal hub
+        opened = MCPHub(cwd, trust_project=approver.auto, approve_project=approve_project_mcp if not headless else None)
+        try:
+            if frozen := next((e for e in s.events() if e["kind"] == "meta"), None):
+                opened.restrict(frozen["tools"])
+            for e in opened.errors:
+                ui.warn(f"MCP {e}")
+            agent = Agent(cwd, s, ui, approver, hub=opened, skills=skills, model=model or args.model,
+                          effort=args.effort or "high")
+        except BaseException:
+            opened.close()
+            raise
+        if hub:
+            hub.close()
+        hub = opened
         approver.judge = agent.judge
         if args.effort and agent.effort != args.effort:
             ui.warn(f"{agent.model} doesn't take effort {args.effort}; " + (
@@ -208,7 +236,7 @@ def main():
     try:
         agent = new(session or Session.create(cwd))
         if headless:
-            if args.goal:
+            if args.goal is not None:
                 g = agent.set_goal(args.goal, args.verify, args.max_turns, args.budget)
                 result = {"status": g["status"], "note": g["note"], "turns": g["turns"]}
             else:
@@ -226,7 +254,8 @@ def main():
     except RuntimeError as e:  # e.g. a missing API key
         sys.exit(str(e))
     finally:
-        hub.close()
+        if hub:
+            hub.close()
 
 
 def repl(agent, new):

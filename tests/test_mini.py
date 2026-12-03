@@ -353,7 +353,7 @@ def test_mcp_stdio_server_round_trip(ws):
     server = Path(__file__).with_name("echo_server.py")
     echo = {"command": sys.executable, "args": [str(server)]}
     (ws / "mcp.json").write_text(json.dumps({"mcpServers": {"echo": echo, "e" * 70: echo}}))
-    hub = MCPHub(str(ws))
+    hub = MCPHub(str(ws), trust_project=True)
     try:
         assert hub.errors == []
         assert "mcp__echo__shout" in hub.tools
@@ -366,7 +366,7 @@ def test_mcp_stdio_server_round_trip(ws):
 
 def test_broken_mcp_server_does_not_stop_startup(ws):
     (ws / "mcp.json").write_text(json.dumps({"mcpServers": {"nope": {"command": "/does/not/exist"}}}))
-    hub = MCPHub(str(ws))
+    hub = MCPHub(str(ws), trust_project=True)
     hub.close()
     assert hub.errors and hub.errors[0].startswith("nope")
 

@@ -330,14 +330,6 @@ def workspace(cwd):
     return str(Path(cwd).resolve())
 
 
-def close_hub(hub):
-    hub.close()
-    if hasattr(hub, "thread"):
-        hub.loop.call_soon_threadsafe(hub.loop.stop)
-        hub.thread.join()
-        hub.loop.close()
-
-
 class Editor:
     def __init__(self, args, factory=None, judge=Agent.judge_request):
         self.args, self.factory, self.judge = args, factory, judge
@@ -354,19 +346,18 @@ class Editor:
                                        agent_info=wire.Implementation(name="mini", version=version("mini")),
                                        agent_capabilities=wire.AgentCapabilities(load_session=True))
 
-    def build(self, cwd, session, servers):
+    def build(self, cwd, session, servers, mode):
         meta = next((e for e in session.events() if e["kind"] == "meta"), {})
         model = meta.get("model") or self.args.model or MAIN_MODEL
         configure_model(self.args, model)
         cfg = model_config(model)
         need_key(model, self.factory)
-        hub = MCPHub(cwd, editor_servers={server.name: {"command": server.command, "args": server.args,
-            "env": {v.name: v.value for v in server.env}} for server in servers or [] if isinstance(server, wire.McpServerStdio)})
+        forwarded = {server.name: {"command": server.command, "args": server.args,
+                     "env": {v.name: v.value for v in server.env}}
+                     for server in servers or [] if isinstance(server, wire.McpServerStdio)}
+        hub = MCPHub(cwd, editor_servers=forwarded, trust_project=mode == "yes")
         if meta:
-            frozen = {t["name"]: t for t in meta["tools"] if t["name"].startswith("mcp__")}
-            hub.tools = {t["name"]: hub.tools[t["name"]] for t in hub.schemas if frozen.get(t["name"]) == t}
-            if missing := frozen.keys() - hub.tools.keys():
-                hub.errors.append("Frozen tools unavailable: " + ", ".join(sorted(missing)))
+            hub.restrict(meta["tools"])
         return model, cfg, hub
 
     async def open(self, cwd, session, servers, config_options):
@@ -375,7 +366,7 @@ class Editor:
             if option.config_id == "mode" and isinstance(option.value, str) and option.value in MODES:
                 mode = option.value
         hub = None
-        building = asyncio.create_task(asyncio.to_thread(self.build, cwd, session, servers))
+        building = asyncio.create_task(asyncio.to_thread(self.build, cwd, session, servers, mode))
         try:
             try:
                 model, cfg, hub = await asyncio.shield(building)
@@ -394,11 +385,11 @@ class Editor:
             agent.approver.attach(agent)
         except RuntimeError as e:
             if hub:
-                await asyncio.to_thread(close_hub, hub)
+                await asyncio.to_thread(hub.close)
             raise RequestError.internal_error({"message": str(e)}) from e
         except BaseException:
             if hub:
-                await asyncio.to_thread(close_hub, hub)
+                await asyncio.to_thread(hub.close)
             raise
         self.sessions[session.id] = agent
         return agent
@@ -502,7 +493,7 @@ class Editor:
     @staticmethod
     def close_agent(agent):
         agent.client.close()
-        close_hub(agent.hub)
+        agent.hub.close()
 
     async def close(self):
         for agent in self.sessions.values():

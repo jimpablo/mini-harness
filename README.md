@@ -3,7 +3,7 @@
 
 # mini
 
-An agent harness built for teaching: a core of about 1,560 lines of Python and three dependencies, small enough to read in one sitting.
+An agent harness built for teaching: a core of about 1,630 lines of Python and three dependencies, small enough to read in one sitting.
 
 Other minimal harnesses exist, but none has goal mode, permissions, skills and MCP servers. I wanted a fully working one to explain how a harness is built, down to Anthropic's server-side compaction. That's why it's built around Claude's API. It also runs other models: GPT, Grok, DeepSeek, Gemini, popular OpenRouter models and local Ollama models by name, and any other model through Anthropic's Messages format, OpenAI's Responses format or Chat Completions, from Gemini and OpenRouter to Ollama on your own machine ([Models](#models)).
 
@@ -31,7 +31,7 @@ As of November 2026. Pi is built to be extended; mini is built to be read.
 
 | | **Mini Harness** | mini-swe-agent | nanocode | Pi | Codex CLI | Claude Code |
 |---|---|---|---|---|---|---|
-| Code | ~1,560 lines (Python, core) | ~4,000 lines (Python) | ~220 lines (one Python file) | ~115K lines (TypeScript; loop alone ~1,800) | ~1.4M lines (Rust) |  |
+| Code | ~1,630 lines (Python, core) | ~4,000 lines (Python) | ~220 lines (one Python file) | ~115K lines (TypeScript; loop alone ~1,800) | ~1.4M lines (Rust) |  |
 | Dependencies | 3 (anthropic, mcp, agent-client-protocol) | 14 (litellm, pydantic, textual...) | 0 (standard library) | 22 (5 are its own packages) | 77 (52 are its own crates) |  |
 | Tools | 5 + web search (+ subagent, ask user, goal done) | bash only | 6 | 4 (+6 optional) | many | many |
 | Sessions | yes | no | no | yes, branching | yes, branching | yes, branching |
@@ -176,7 +176,7 @@ Ctrl-C stops the current turn and keeps the session valid.
 | `--goal "..." --verify "pytest -q"` | Headless goal mode; done only when the verify command passes and a fresh reviewer agrees |
 | `--max-turns N`, `--budget 2.50` | Limits for goal mode |
 
-**Project files it reads.** `AGENTS.md` (instructions), `memory/INDEX.md` (memory, which the model keeps up to date), skills in `skills/`, `.claude/skills/` or `.agents/skills/` (plus `~/.mini/skills/`), and MCP servers in `mcp.json` or `.mcp.json` (plus `~/.mini/mcp.json`). Skills and MCP use the same formats as Claude Code, so existing ones work as they are. Only each skill's name and description go into the prompt; the model reads the full `SKILL.md` when a task matches.
+**Project files it reads.** `AGENTS.md` (instructions), `memory/INDEX.md` (memory, which the model keeps up to date), skills in `skills/`, `.claude/skills/` or `.agents/skills/` (plus `~/.mini/skills/`), and MCP server definitions in `mcp.json` or `.mcp.json` that need approval before they start. Skills and MCP use the same formats as Claude Code, so existing ones work as they are. Only each skill's name and description go into the prompt; the model reads the full `SKILL.md` when a task matches.
 
 **MCP.** Servers run over stdio, as any command:
 
@@ -187,7 +187,11 @@ Ctrl-C stops the current turn and keeps the session valid.
 }}
 ```
 
-Hosted servers with OAuth go through `mcp-remote`, which runs the login in your browser once and keeps the token. Tested with Linear. Every MCP call asks first unless `--allow` covers it (e.g. `--allow mcp__linear__list_` for Linear's read-only list tools). Tool names are `mcp__server__tool`, cut to 64 characters, the most OpenAI accepts.
+At session startup, mini checks the project's `mcp.json` first, then `.mcp.json`. The terminal REPL shows each server's name, its command with arguments and the names of any environment variables it sets before asking for approval. Approvals cover the exact file bytes for that project. An edit prompts again. To clear approvals, remove the saved files under `~/.mini/mcp-trust/` (or `$MINI_HOME/mcp-trust/` if set).
+
+Headless runs and ACP skip project servers that lack approval and explain how to approve them. Run mini interactively in the project once, or start with `--permissions yes` to allow that run without saving an approval. When a project file is absent or declined, mini falls back to the personal `~/.mini/mcp.json`, which starts without asking.
+
+Hosted servers with OAuth go through `mcp-remote`, which runs the login in your browser once and keeps the token. Tested with Linear. MCP tool calls follow the session's permissions. `--allow mcp__linear__list_` pre-approves Linear's list tools. Tool names are `mcp__server__tool`, cut to 64 characters, the most OpenAI accepts.
 
 ## Use mini in an editor
 
@@ -209,7 +213,7 @@ Use the full path to the mini executable if Zed can't find it on its PATH. Model
 
 - Stream replies and thinking, inspect tool results and file diffs, and approve or reject gated calls in the editor. The permissions selector offers `ask`, `judge`, and `yes`. `--permissions` sets the starting mode and `--allow` still pre-approves matching calls.
 - Cancel from the editor and continue in the same thread. Use `/goal`, `/compact`, `/effort`, `/context`, and `/dream` from the composer. If the agent needs an answer, it can ask in its reply. The editor can display context usage and the cumulative USD cost when mini knows it.
-- Reopen a thread by its session ID in the same project. mini replays the conversation from its JSONL log, including turns before compaction. When the editor passes stdio MCP servers, they take precedence over local entries of the same name. On reload, a tool is available when the current server reports its frozen name and schema. Start a new thread to pick up tools added since the session began.
+- Reopen a thread by its session ID in the same project. mini replays the conversation from its JSONL log, including turns before compaction. Stdio MCP servers forwarded by the editor start without asking and take precedence over local entries of the same name. Project servers need saved approval or an initial `yes` permission mode on both new threads and reload. On reload, a tool is available when the current server reports its frozen name and schema. Start a new thread to pick up tools added since the session began.
 
 [`src/mini/acp.py`](src/mini/acp.py) translates between mini's loop and ACP v1 over stdio, in about 520 lines counted apart from the core.
 
@@ -345,4 +349,4 @@ A full-screen UI, hooks, plugins, a sandbox, checkpoints (use git), forked or pa
 uv run pytest -q
 ```
 
-257 offline tests (253 run on macOS and Linux) cover the agent loop, the Responses and Chat Completions translations, and MCP over stdio. The ACP tests drive mini over subprocess pipes with the real ACP SDK client and scripted replies. They include prompts through the installed launcher against loopback endpoints for Messages and Responses. The tests check streaming, edits, permissions, cancellation, replay after restart, and that ACP sessions preserve the same transcript invariants. `AGENTS.md` has the rules for changing the code.
+265 offline tests (261 run on macOS and Linux) cover the agent loop, the Responses and Chat Completions translations, and MCP over stdio. The ACP tests drive mini over subprocess pipes with the real ACP SDK client and scripted replies. They include prompts through the installed launcher against loopback endpoints for Messages and Responses. The tests check streaming, edits, permissions, cancellation, replay after restart, and that ACP sessions preserve the same transcript invariants. `AGENTS.md` has the rules for changing the code.

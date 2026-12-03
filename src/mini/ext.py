@@ -9,11 +9,15 @@ connections, and calls cross over with run_coroutine_threadsafe.
 import asyncio
 import concurrent.futures
 import contextlib
+import hashlib
 import json
+import os
 import re
 import tempfile
 import threading
 from pathlib import Path
+
+from . import session
 
 
 def frontmatter(text: str) -> dict:
@@ -44,21 +48,21 @@ def safe_name(s: str) -> str:
 
 
 class MCPHub:
-    """Connects to every server in mcp.json and exposes tools as mcp__server__tool."""
+    """Starts approved stdio servers and exposes their tools as mcp__server__tool."""
 
     wait = None  # The editor can interrupt a wait from its cancel notification.
 
-    def __init__(self, cwd: str, editor_servers=None):
+    def __init__(self, cwd: str, editor_servers=None, *, trust_project=False, approve_project=None):
         self.tools, self.schemas, self.errors = {}, [], []  # tools: api name -> (session, real name)
-        cfg = next((p for p in [Path(cwd) / "mcp.json", Path(cwd) / ".mcp.json", Path.home() / ".mini" / "mcp.json"]
-                    if p.exists()), None)
-        try:
-            servers = json.loads(cfg.read_text(encoding="utf-8")).get("mcpServers", {}) if cfg else {}
-            if not isinstance(servers, dict):
-                raise ValueError('"mcpServers" must be an object')
-        except (json.JSONDecodeError, AttributeError, ValueError) as e:
-            self.errors.append(f"{cfg}: not a valid MCP config ({e})")
-            servers = {}
+        root, personal = Path(cwd).resolve(), (Path.home() / ".mini").resolve() / "mcp.json"
+        project = next((p for p in (root / "mcp.json", root / ".mcp.json") if p.exists()), personal)
+        raw, servers = self.read_config(project)
+        if project != personal and not trust_project:
+            commands = {name: spec for name, spec in servers.items() if isinstance(spec, dict) and "command" in spec}
+            if commands and not self.project_approved(project, raw, commands, approve_project):
+                self.errors.append(f"{project}: project servers skipped. Run mini there once interactively to approve "
+                                   "this file, or start with --permissions yes.")
+                _, servers = self.read_config(personal)
         servers = {**servers, **(editor_servers or {})}  # The editor owns its forwarded server definitions.
         if not servers:
             return
@@ -81,6 +85,43 @@ class MCPHub:
                 ready.cancel()
                 task.cancel()
                 self.errors.append(f"{name}: {e!r}"[:200])
+
+    def read_config(self, path):
+        try:
+            raw = path.read_bytes()
+            servers = json.loads(raw).get("mcpServers", {})
+            if not isinstance(servers, dict):
+                raise ValueError('"mcpServers" must be an object')
+            return raw, servers
+        except FileNotFoundError:
+            return b"", {}
+        except (OSError, ValueError, AttributeError) as e:
+            self.errors.append(f"{path}: not a valid MCP config ({e})")
+            return b"", {}
+
+    def project_approved(self, path, raw, commands, approve):
+        # Review and launch the same snapshot. A concurrent edit can only affect the next open.
+        key = hashlib.sha256(os.fsencode(os.path.normcase(path))).hexdigest()
+        grant = session.HOME / "mcp-trust" / key
+        digest = hashlib.sha256(raw).hexdigest().encode("ascii")
+        with contextlib.suppress(OSError):
+            if grant.read_bytes() == digest:
+                return True
+        if not approve or not approve(path, commands):
+            return False
+        try:
+            grant.parent.mkdir(parents=True, exist_ok=True)
+            grant.write_bytes(digest)
+        except OSError as e:
+            self.errors.append(f"Could not remember approval for {path} ({e})")
+        return True
+
+    def restrict(self, tools):
+        # Resume keeps the prompt and tool list in meta, even when a server can no longer supply them.
+        frozen = {t["name"]: t for t in tools if t["name"].startswith("mcp__")}
+        self.tools = {t["name"]: self.tools[t["name"]] for t in self.schemas if frozen.get(t["name"]) == t}
+        if missing := frozen.keys() - self.tools.keys():
+            self.errors.append("Frozen tools unavailable: " + ", ".join(sorted(missing)))
 
     async def _serve(self, name, spec, ready, cwd):
         """Holds one server's connection open in a single task until close()."""
@@ -120,8 +161,11 @@ class MCPHub:
         return "\n".join(parts) or "[no output]", bool(getattr(r, "is_error", False))
 
     def close(self):
-        if hasattr(self, "loop"):
+        if hasattr(self, "loop") and not self.loop.is_closed():
             self.loop.call_soon_threadsafe(self.stop.set)
             for t in self.tasks:
                 with contextlib.suppress(Exception):
                     t.result(5)
+            self.loop.call_soon_threadsafe(self.loop.stop)
+            self.thread.join()
+            self.loop.close()

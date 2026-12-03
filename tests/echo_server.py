@@ -1,4 +1,7 @@
 """A one-tool MCP server for the integration test."""
+import sys
+from pathlib import Path
+
 from mcp.server.mcpserver import MCPServer
 
 app = MCPServer("echo")
@@ -11,4 +14,7 @@ def shout(text: str) -> str:
 
 
 if __name__ == "__main__":
+    if len(sys.argv) > 1:
+        with Path(sys.argv[1]).open("a", encoding="utf-8") as marker:
+            marker.write("started\n")
     app.run()
