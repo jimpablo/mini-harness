@@ -5,7 +5,7 @@
 
 An agent harness built for teaching: a core of about 1,500 lines of Python and two dependencies, small enough to read in one sitting.
 
-Other minimal harnesses exist, but none has goal mode, permissions, skills and MCP servers. I wanted a fully working one to explain how a harness is built, down to Anthropic's server-side compaction. That's why it's built around Claude's API. It also runs other models: GPT, Grok, DeepSeek, popular OpenRouter models and local Ollama models by name, and any other model through Anthropic's Messages format, OpenAI's Responses format or Chat Completions, from Gemini and OpenRouter to Ollama on your own machine ([Models](#models)).
+Other minimal harnesses exist, but none has goal mode, permissions, skills and MCP servers. I wanted a fully working one to explain how a harness is built, down to Anthropic's server-side compaction. That's why it's built around Claude's API. It also runs other models: GPT, Grok, DeepSeek, Gemini, popular OpenRouter models and local Ollama models by name, and any other model through Anthropic's Messages format, OpenAI's Responses format or Chat Completions, from Gemini and OpenRouter to Ollama on your own machine ([Models](#models)).
 
 It has a tool loop, five local tools plus web search, sessions you can resume, compaction, Agent Skills, MCP servers, subagents, a `/goal` mode with an independent reviewer, permission prompts with an optional AI judge, and memory kept in markdown files.
 
@@ -143,7 +143,7 @@ mini -p "explain this repo in five bullets"
 
 The flags work the same in both modes: `--model`, `--effort`, `--permissions` and `--allow` all apply to an interactive session too. `mini --models` lists the models mini knows: your account's Claude models when the Anthropic key is set, the others from `models.json` (`gpt-*` stands for any `gpt-` name). Every flag is under [Using it](#using-it).
 
-The `bash` tool runs bash: from `PATH` on macOS and Linux (falling back to `/bin/sh` without it), Git Bash on Windows. On Windows without Git for Windows it falls back to `cmd.exe`; `MINI_BASH` points it to another `bash.exe`. `MINI_NO_WEB=1` leaves web search out of the tools, for runs that must not look anything up. `MINI_NO_TASK=1` leaves out subagents (the `/goal` reviewer still runs).
+The `bash` tool runs bash: from `PATH` on macOS and Linux (falling back to `/bin/sh` without it), Git Bash on Windows. On Windows without Git for Windows it falls back to `cmd.exe`; `MINI_BASH` points it to another `bash.exe`. `MINI_NO_WEB=1` leaves web search out of the tools, for runs that must not look anything up. `MINI_NO_TASK=1` leaves out subagents (the `/goal` reviewer still runs). `MINI_SUB_EFFORT=<level>` sets the effort subagents and the reviewer work at, even above the session's.
 
 To work on mini itself: `git clone https://github.com/phuryn/mini-harness && cd mini-harness && uv sync && uv run pytest -q`, then `uv run --project <clone> mini` from any folder.
 
@@ -167,7 +167,7 @@ Ctrl-C stops the current turn and keeps the session valid.
 |---|---|
 | `-p "..."` | Run one prompt headless and print the answer (`--json` for one JSON line with status and cost) |
 | `-c` / `-r <id>` | Continue the latest session, or resume one |
-| `--model`, `--effort` | Model (default: `main` in `models.json`) and effort (default `high`, or the nearest level the model takes); `--models` lists the models mini knows |
+| `--model`, `--effort` | Model (default: `main` in `models.json`) and effort (default `high`, or the nearest level the model takes). Subagents and the `/goal` reviewer work at the same effort or `medium`, whichever is lower (a model without `medium`: the same effort); `--models` lists the models mini knows |
 | `--base-url`, `--api`, `--key-env` | Where a model mini doesn't know runs, which format it speaks (`messages`, `responses` or `chat`) and which variable holds its key ([Models](#models)) |
 | `--window 64000`, `--prices 1.25,10` | The model's context window, and its prices in dollars per million tokens: input, output, then optionally cached input read and written. `--prices reported` takes the cost the provider reports with each reply (OpenRouter) |
 | `--allow "python3 -m pytest"` | Pre-approve bash commands starting with these words, or MCP tools starting with this prefix (repeatable). Headless mode denies everything else |
@@ -198,6 +198,7 @@ Hosted servers with OAuth go through `mcp-remote`, which runs the login in your 
 | OpenAI | `OPENAI_API_KEY` | `gpt-...` | `gpt-6.2-sol`, `gpt-6-luna` |
 | xAI | `XAI_API_KEY` | `grok-...` | `grok-4.7` |
 | DeepSeek | `DEEPSEEK_API_KEY` | `deepseek-...` | `deepseek-flash`, `deepseek-v4-pro` |
+| Google | `GEMINI_API_KEY` | `gemini-...` | `gemini-4-neon`, `gemini-4-hydrogen` |
 | OpenRouter | `OPENROUTER_API_KEY` | `deepseek/...`, `google/...`, `minimax/...`, `mistralai/...`, `moonshotai/...`, `openai/...`, `qwen/...`, `tencent/...`, `x-ai/...`, `z-ai/...` | all, at the cost OpenRouter reports |
 | Ollama, on this machine | none | `gemma4...`, `gpt-oss...`, `qwen3...` | all, at $0 |
 
@@ -210,10 +211,6 @@ What mini can't know is a new model's price. An unlisted Claude model is priced 
 ```bash
 # A model Ollama serves that has no entry (ollama list names them): Anthropic's format, no key
 mini --model llama3.1 --base-url http://localhost:11434 --window 64000
-
-# Gemini, at Google's OpenAI-compatible endpoint
-mini --model gemini-4-hydrogen --api chat --key-env GEMINI_API_KEY \
-     --base-url https://generativelanguage.googleapis.com/v1beta/openai --window 1048576 --prices 1.5,7.5,0.075
 
 # An OpenRouter model from a vendor without a family
 mini --model meta-llama/llama-3.3-70b-instruct --base-url https://openrouter.ai/api/v1 --api chat --key-env OPENROUTER_API_KEY \
@@ -241,13 +238,12 @@ The key variables for providers mini has no family for are only suggestions: set
 
 ```json
 {"models": {
-  "gemini-*": {"base_url": "https://generativelanguage.googleapis.com/v1beta/openai", "api": "chat",
-               "key": "GEMINI_API_KEY", "window": 1048576, "efforts": ["low", "high"]},
-  "gemini-4-hydrogen": {"prices": {"input": 1.5, "output": 7.5, "cache_read": 0.075, "cache_write": 1.5}}
+  "llama*": {"base_url": "http://localhost:11434", "window": 64000,
+             "prices": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}}
 }}
 ```
 
-Now `mini --model gemini-4-hydrogen` is enough, and so is any other `gemini-` name. An entry named `"<prefix>*"` is a family: its models take every field they don't set from it. An entry whose `base_url` differs from its family's stands alone, so a `gpt-oss` on your own vLLM server takes nothing from OpenAI's entry.
+Now `mini --model llama3.1` is enough, and so is any other `llama` name, at $0. An entry named `"<prefix>*"` is a family: its models take every field they don't set from it. An entry whose `base_url` differs from its family's stands alone, so a `gpt-oss` on your own vLLM server takes nothing from OpenAI's entry.
 
 ### Where the settings come from
 
@@ -288,7 +284,7 @@ The last column says what a model from another provider gets when a field is lef
 | `window` | Context window in tokens (shown by `/context`) | 128,000, an assumption |
 | `compact_at` | Input tokens at which the conversation is summarized; keep it well below `window`. `MINI_COMPACT_AT` overrides it | ¾ of `window`, at most 200,000 |
 | `max_output` | Most tokens one response may have, thinking included; mini asks for that much | ¼ of `window`, at most 64,000 (Claude: 64,000) |
-| `efforts` | Effort levels the model accepts | none: no effort is sent |
+| `efforts` | Effort levels the model accepts, lowest first | none: no effort is sent |
 | `search` | Dollars per web search the provider bills; 0 when it bills only the tokens a search adds | no web search tool |
 | `prices` | Dollars per million tokens: `input`, `output`, `cache_read` (repeated context, often a tenth of input) and `cache_write` (first time context is cached). mini multiplies each request's token counts by these and adds them up, for `--json` and the `--budget` limit. It isn't shown while you work. Or `"reported"`: the cost the provider reports with each reply, as OpenRouter does in all three formats | cost unknown: `null` in `--json`, and `--budget` refuses |
 | `prices_over_100k` | Optional higher rates for prompts over 100K tokens (Haiku 5.5 has them) | |
@@ -297,7 +293,7 @@ The last column says what a model from another provider gets when a field is lef
 
 **When Claude's names change**, edit `main`, `subagent` and `subagent_cheap`. A new Claude model needs one entry with its `prices`; the rest comes from `"claude-*"`.
 
-**Other providers run the same loop, tools and sessions, with three differences.** mini sends no thinking-block binding, betas or fallbacks. It summarizes the conversation itself instead of leaving that to the server. Subagents run on the same model. The shipped `compact_at` for GPT and Grok sits below the prompt size at which OpenAI (272K) and xAI (200K) switch to long-context rates, which mini doesn't price. DeepSeek has billed web searches only as the tokens they add since 18 November 2026 ([its pricing page](https://api-docs.deepseek.com/quick_start/pricing)), so its `search` is 0.
+**Other providers run the same loop, tools and sessions, with three differences.** mini sends no thinking-block binding, betas or fallbacks. It summarizes the conversation itself instead of leaving that to the server. Subagents run on the same model, so a session started at `--effort low` is told that one usually costs more than doing the work itself. The shipped `compact_at` for GPT and Grok sits below the prompt size at which OpenAI (272K) and xAI (200K) switch to long-context rates, which mini doesn't price. Google's pricing page shows no such rate for Gemini 4 Neon and Hydrogen (2 December 2026), so they summarize at 800,000, as DeepSeek does, on Google's endpoint and on OpenRouter; any other Gemini model gets the 200,000 default, since some, such as Gemini 3.1 Pro, charge more past 200K. DeepSeek has billed web searches only as the tokens they add since 18 November 2026 ([its pricing page](https://api-docs.deepseek.com/quick_start/pricing)), so its `search` is 0.
 
 **The Responses format** goes through [`src/mini/responses.py`](src/mini/responses.py), which translates each request and reply and isn't counted in the core. The transcript stays in Anthropic's format, and each block also keeps the item the API returned. That item goes back unchanged on the next request, encrypted reasoning included. So nothing is stored at OpenAI or xAI (`store: false`), and the history stays append-only. Web search is the provider's own tool; mini counts the searches the provider reports billing (OpenAI doesn't charge for opening a page, xAI does). A refusal is shown as it streams, and the turn stops. GPT and Grok don't hold the model to the tool schemas, so `edit` refuses a `replace_all` that isn't true or false.
 
@@ -324,4 +320,4 @@ A full-screen UI, hooks, plugins, a sandbox, checkpoints (use git), forked or pa
 uv run pytest -q
 ```
 
-239 offline tests (235 run on macOS and Linux) against a scripted fake client, scripted Responses and Chat Completions streams, and a real MCP stdio server. They check the invariants above: append-only requests, an answer for every tool call, resume, compaction, interrupts, goal mode, subagent isolation, and which settings a model gets from its family, the file and the flags. `AGENTS.md` has the rules for changing the code.
+245 offline tests (241 run on macOS and Linux) against a scripted fake client, scripted Responses and Chat Completions streams, and a real MCP stdio server. They check the invariants above: append-only requests, an answer for every tool call, resume, compaction, interrupts, goal mode, subagent isolation, and which settings a model gets from its family, the file and the flags. `AGENTS.md` has the rules for changing the code.

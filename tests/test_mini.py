@@ -896,6 +896,38 @@ def test_deepseek_request_drops_claude_only_fields(ws):
     assert_append_only([client.requests[0], client.requests[2]])
 
 
+@pytest.mark.parametrize("lead, child, asked", [("low", "low", None), ("medium", "medium", None),
+                                                ("max", "medium", None), ("low", "xhigh", "xhigh")])
+def test_a_subagent_never_thinks_harder_than_the_lead_unless_the_user_asks(ws, monkeypatch, lead, child, asked):
+    monkeypatch.delenv("MINI_SUB_EFFORT", raising=False)
+    if asked:
+        monkeypatch.setenv("MINI_SUB_EFFORT", asked)
+    script = [reply(tool("task", {"prompt": "count files"}), stop="tool_use"),
+              reply(text("3"), model="claude-sonnet-5-5"), reply(text("done"))]
+    agent, client, _ = make(ws, script, effort=lead)
+    agent.turn("hi")
+    assert [r["output_config"]["effort"] for r in client.requests] == [lead, child, lead]
+    assert_append_only([client.requests[0], client.requests[2]])
+    reviewer = [reply(tool("goal_done", {"evidence": "e"}), stop="tool_use"), reply(text("x")),
+                reply(text("VERDICT: DONE"), model="claude-sonnet-5-5")]
+    agent, client, _ = make(ws, reviewer, effort=lead)
+    assert agent.set_goal("ship")["status"] == "done"
+    assert client.requests[2]["output_config"]["effort"] == child  # the goal reviewer follows the same rule
+
+
+def test_at_low_effort_a_one_model_session_is_told_a_subagent_costs_more(ws):
+    from mini.context import DELEGATE, DELEGATE_LOW
+
+    def task(agent):
+        return next(x for x in agent.tools if x["name"] == "task")["description"]
+    for effort, low in [("low", True), ("high", False)]:
+        agent, _, _ = ds(ws, [], effort=effort)  # DeepSeek: subagents run on the lead's own model
+        assert (DELEGATE_LOW in agent.system) is low and DELEGATE in agent.system  # advice, not a rule: task stays
+        assert task(agent).endswith(loop.TASK_LOW) is low
+    agent, _, _ = make(ws, [], effort="low")  # Claude: a subagent runs on a cheaper model, so it still saves money
+    assert DELEGATE_LOW not in agent.system and not task(agent).endswith(loop.TASK_LOW)
+
+
 PEAK, WEEKEND = 1793932200, 1794018600  # Fri 2026-11-06 02:30 UTC (DeepSeek peak), Sat 2026-11-07 02:30 UTC (off-peak)
 
 
@@ -2415,6 +2447,19 @@ def test_openrouter_names_and_local_names_find_their_server():
         if family.endswith("*") and family != "claude-*":
             assert cfg["base_url"].startswith(("https://", "http://localhost")) and cfg.get("api", "messages") in (
                 "messages", "responses", "chat"), family
+
+
+def test_gemini_reaches_google_and_neon_summarizes_late_where_long_prompts_cost_no_more():
+    cfg = loop.model_config("gemini-3.1-pro")  # no entry: Google's endpoint, and the 200K default, as it charges more past it
+    assert (cfg["base_url"], cfg["api"], cfg["key"]) == (
+        "https://generativelanguage.googleapis.com/v1beta/openai", "chat", "GEMINI_API_KEY")
+    assert (cfg["window"], cfg["compact_at"], cfg["efforts"]) == (1_048_576, 200_000, ["low", "high"]) and "prices" not in cfg
+    for name in ("gemini-4-neon", "gemini-4-hydrogen", "google/gemini-4-neon", "google/gemini-4-hydrogen"):
+        cfg = loop.model_config(name)  # no long-context rate (Google's pricing page): 800K, as DeepSeek
+        assert cfg["compact_at"] == 800_000 and cfg["max_output"] == 64_000, name
+    neon = loop.model_config("gemini-4-neon")
+    assert neon["efforts"][-1] == "xhigh" and neon["prices"]["output"] == 15 and neon["base_url"].startswith("https://gener")
+    assert loop.model_config("google/gemini-4-neon")["prices"] == "reported"  # OpenRouter's, at what it bills
 
 
 def test_an_entry_with_its_own_endpoint_stands_alone_with_defaults(ws, monkeypatch):

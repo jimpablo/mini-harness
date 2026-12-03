@@ -104,6 +104,8 @@ CUT_OFF = {"thinking": "Your last response hit the output limit while you were s
                    "smaller: write a long file in parts (write the start, then add to it with edit), or split the work "
                    "into several calls."}
 
+TASK_LOW = " Here it runs on your own model, so it usually costs more than doing the work yourself."
+
 GOAL_OFF = "Goal mode is off (status: {status}). Earlier goal instructions no longer apply unless the user resumes the goal."
 
 EXTRA_SCHEMAS = {
@@ -206,6 +208,8 @@ class Agent:
             self.model = model or (SUB_MODEL if sub else MAIN_MODEL)
             cfg = model_config(self.model)
             need_key(self.model, client)
+            # one model and low effort: a subagent re-reads on the same model, cold, so the prompt says it costs more
+            low = "base_url" in cfg and effort in ("none", "low")
             names = ["read", "find", "bash"] if sub else ["read", "write", "edit", "bash", "find"]
             self.tools = [{"name": x, **SCHEMAS[x]} for x in names]
             if not sub:
@@ -215,12 +219,12 @@ class Agent:
                 if "base_url" in cfg and "task" in [x["name"] for x in self.tools]:  # one model: subagents use it
                     self.tools[[x["name"] for x in self.tools].index("task")] = {
                         "name": "task", **schema({"prompt": {"type": "string"}}, ["prompt"]),
-                        "description": EXTRA_SCHEMAS["task"]["description"]}
+                        "description": EXTRA_SCHEMAS["task"]["description"] + (TASK_LOW if low else "")}
                 self.tools += hub.schemas if hub else []
             if os.environ.get("MINI_NO_WEB") != "1" and "search" in cfg:  # MINI_NO_WEB: benchmarks that forbid it
                 self.tools.append(WEB_SEARCH)
             self.system = build_system(cwd, list(skills), hub.errors if hub else [], sub, self.model,
-                                       "task" in [x["name"] for x in self.tools], approval(approver))
+                                       "task" in [x["name"] for x in self.tools], approval(approver), low)
             session.append("meta", model=self.model, cwd=str(cwd), system=self.system, tools=self.tools)
         self.other = other(self.model)  # None for Claude
         self.cfg = cfg = model_config(self.model)
@@ -497,8 +501,11 @@ class Agent:
     def run_subagent(self, prompt, model=None):
         path = self.session.path.with_name(f"{self.session.id}-sub-{secrets.token_hex(3)}.jsonl")
         model = self.model if self.other else model
+        effort, ladder = self.effort, self.efforts  # never above the lead: medium at most (no medium: the lead's level)
+        if "medium" in ladder and effort in ladder and ladder.index(effort) > ladder.index("medium"):
+            effort = "medium"
         child = Agent(self.cwd, Session(path), self.ui.child(), self.approver, model=model, sub=True,
-                      effort="medium" if "medium" in self.efforts else self.effort,  # no medium: work at the lead's level
+                      effort=os.environ.get("MINI_SUB_EFFORT") or effort,  # MINI_SUB_EFFORT: the user asks for a level
                       client=self.client)
         stop = child.turn(prompt)
         self.cost += child.cost

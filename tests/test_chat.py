@@ -99,12 +99,15 @@ def test_prices_cached_tokens_effort_and_key(ws, http, monkeypatch):
     monkeypatch.setenv("GEMINI_API_KEY", "g-key")
     cfg = {"base_url": "https://example.test/v1beta/openai", "api": "chat", "key": "GEMINI_API_KEY",
            "efforts": ["low", "medium", "high"], "prices": {"input": 1, "output": 4, "cache_read": 0.25, "cache_write": 1}}
-    usage = {"prompt_tokens": 10_000, "completion_tokens": 1000, "prompt_tokens_details": {"cached_tokens": 8000}}
+    usage = {"prompt_tokens": 10_000, "completion_tokens": 1000, "total_tokens": 11_500,  # Google: thinking only in total
+             "prompt_tokens_details": {"cached_tokens": 8000}}
     agent, _ = run(ws, http, monkeypatch, [chunks({"content": "x"}, usage=usage)], name="gemini-x", cfg=cfg)
     agent.turn("hi")
     assert http["headers"][0]["Authorization"] == "Bearer g-key" and http["bodies"][0]["reasoning_effort"] == "high"
-    assert not agent.unpriced and agent.cost == pytest.approx((2000 * 1 + 8000 * 0.25 + 1000 * 4) / 1e6)
-    assert agent.last_context == 11_000
+    assert not agent.unpriced and agent.cost == pytest.approx((2000 * 1 + 8000 * 0.25 + 1500 * 4) / 1e6)
+    assert agent.last_context == 11_500
+    counted = chat.to_message({"content": "x"}, "stop", {**usage, "completion_tokens": 1500}, "m")  # others: inside it
+    assert counted.usage.output_tokens == 1500
 
 
 def test_a_reported_cost_prices_each_reply(ws, http, monkeypatch):
