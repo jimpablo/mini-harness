@@ -46,21 +46,25 @@ def safe_name(s: str) -> str:
 class MCPHub:
     """Connects to every server in mcp.json and exposes tools as mcp__server__tool."""
 
-    def __init__(self, cwd: str):
+    wait = None  # The editor can interrupt a wait from its cancel notification.
+
+    def __init__(self, cwd: str, editor_servers=None):
         self.tools, self.schemas, self.errors = {}, [], []  # tools: api name -> (session, real name)
         cfg = next((p for p in [Path(cwd) / "mcp.json", Path(cwd) / ".mcp.json", Path.home() / ".mini" / "mcp.json"]
                     if p.exists()), None)
-        if not cfg:
-            return
         try:
-            servers = json.loads(cfg.read_text(encoding="utf-8")).get("mcpServers", {})
+            servers = json.loads(cfg.read_text(encoding="utf-8")).get("mcpServers", {}) if cfg else {}
             if not isinstance(servers, dict):
                 raise ValueError('"mcpServers" must be an object')
         except (json.JSONDecodeError, AttributeError, ValueError) as e:
             self.errors.append(f"{cfg}: not a valid MCP config ({e})")
+            servers = {}
+        servers = {**servers, **(editor_servers or {})}  # The editor owns its forwarded server definitions.
+        if not servers:
             return
         self.loop = asyncio.new_event_loop()
-        threading.Thread(target=self.loop.run_forever, daemon=True).start()
+        self.thread = threading.Thread(target=self.loop.run_forever, daemon=True)
+        self.thread.start()
         self.stop, self.tasks = asyncio.Event(), []
         for name, spec in servers.items():
             if not isinstance(spec, dict) or "command" not in spec:  # remote servers: stdio bridge, e.g. mcp-remote
@@ -68,7 +72,8 @@ class MCPHub:
                                    f"\"command\": \"npx\", \"args\": [\"-y\", \"mcp-remote\", \"<url>\"]")
                 continue
             ready = concurrent.futures.Future()
-            task = asyncio.run_coroutine_threadsafe(self._serve(name, spec, ready), self.loop)
+            task = asyncio.run_coroutine_threadsafe(self._serve(name, spec, ready, cwd if editor_servers is not None else None),
+                                                   self.loop)
             self.tasks.append(task)
             try:
                 ready.result(30)
@@ -77,28 +82,28 @@ class MCPHub:
                 task.cancel()
                 self.errors.append(f"{name}: {e!r}"[:200])
 
-    async def _serve(self, name, spec, ready):
+    async def _serve(self, name, spec, ready, cwd):
         """Holds one server's connection open in a single task until close()."""
         from mcp import ClientSession, StdioServerParameters
         from mcp.client.stdio import stdio_client
-        params = StdioServerParameters(command=spec["command"], args=spec.get("args", []), env=spec.get("env"))
         try:
-            log = open(Path(tempfile.gettempdir()) / "mini-mcp.log", "a")  # a server's output never reaches the terminal
-            async with stdio_client(params, errlog=log) as (read, write), ClientSession(read, write) as session:
-                await session.initialize()
-                listed = (await session.list_tools()).tools
-                if ready.done():  # startup already timed out; don't register late tools
-                    return
-                for t in listed:
-                    api = f"mcp__{safe_name(name)}__{safe_name(t.name)}"[:64]  # OpenAI's limit (Anthropic's: 128)
-                    if api in self.tools:  # duplicate names would make every request fail
-                        self.errors.append(f"{name}: skipped {t.name} (name clash with {api})")
-                        continue
-                    self.tools[api] = (session, t.name)
-                    self.schemas.append({"name": api, "description": (t.description or "")[:1024],
-                                         "input_schema": t.input_schema or {"type": "object"}})
-                ready.set_result(True)
-                await self.stop.wait()
+            params = StdioServerParameters(command=spec["command"], args=spec.get("args", []), env=spec.get("env"), cwd=cwd)
+            with open(Path(tempfile.gettempdir()) / "mini-mcp.log", "a") as log:
+                async with stdio_client(params, errlog=log) as (read, write), ClientSession(read, write) as session:
+                    await session.initialize()
+                    listed = (await session.list_tools()).tools
+                    if ready.done():  # startup already timed out; don't register late tools
+                        return
+                    for t in listed:
+                        api = f"mcp__{safe_name(name)}__{safe_name(t.name)}"[:64]  # OpenAI's limit (Anthropic's: 128)
+                        if api in self.tools:  # duplicate names would make every request fail
+                            self.errors.append(f"{name}: skipped {t.name} (name clash with {api})")
+                            continue
+                        self.tools[api] = (session, t.name)
+                        self.schemas.append({"name": api, "description": (t.description or "")[:1024],
+                                             "input_schema": t.input_schema or {"type": "object"}})
+                    ready.set_result(True)
+                    await self.stop.wait()
         except BaseException as e:
             if not ready.done():
                 ready.set_exception(e if isinstance(e, Exception) else RuntimeError(repr(e)))
@@ -107,7 +112,7 @@ class MCPHub:
         session, real = self.tools[api_name]
         fut = asyncio.run_coroutine_threadsafe(session.call_tool(real, args), self.loop)
         try:
-            r = fut.result(300)
+            r = self.wait(fut, 300) if self.wait else fut.result(300)
         except BaseException:  # timeout or Ctrl-C: don't leave the call running
             fut.cancel()
             raise

@@ -3,7 +3,7 @@
 
 # mini
 
-An agent harness built for teaching: a core of about 1,500 lines of Python and two dependencies, small enough to read in one sitting.
+An agent harness built for teaching, with a core of about 1,560 lines of Python and three dependencies.
 
 Other minimal harnesses exist, but none has goal mode, permissions, skills and MCP servers. I wanted a fully working one to explain how a harness is built, down to Anthropic's server-side compaction. That's why it's built around Claude's API. It also runs other models: GPT, Grok, DeepSeek, Gemini, popular OpenRouter models and local Ollama models by name, and any other model through Anthropic's Messages format, OpenAI's Responses format or Chat Completions, from Gemini and OpenRouter to Ollama on your own machine ([Models](#models)).
 
@@ -21,18 +21,18 @@ It has a tool loop, five local tools plus web search, sessions you can resume, c
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/img/compare-dark.png">
-  <img src="docs/img/compare-light.png" alt="Mini Harness (this repo) compared with mini-swe-agent, nanocode, Pi, Codex CLI and Claude Code on code size, dependencies, tools, sessions, compaction, Claude's server-side compaction, permissions, subagents, goal mode, MCP and skills. The same table is below as text.">
+  <img src="docs/img/compare-light.png" alt="Mini Harness compared with mini-swe-agent, nanocode, Pi, Codex CLI and Claude Code before ACP support. The current mini figures are in the text table below.">
 </picture>
 
 As of November 2026. Pi is built to be extended; mini is built to be read.
 
 <details>
-<summary>The same table as text</summary>
+<summary>Comparison table with current mini figures</summary>
 
 | | **Mini Harness** | mini-swe-agent | nanocode | Pi | Codex CLI | Claude Code |
 |---|---|---|---|---|---|---|
-| Code | ~1,500 lines (Python, core) | ~4,000 lines (Python) | ~220 lines (one Python file) | ~115K lines (TypeScript; loop alone ~1,800) | ~1.4M lines (Rust) |  |
-| Dependencies | 2 (anthropic, mcp) | 14 (litellm, pydantic, textual...) | 0 (standard library) | 22 (5 are its own packages) | 77 (52 are its own crates) |  |
+| Code | ~1,560 lines (Python, core) | ~4,000 lines (Python) | ~220 lines (one Python file) | ~115K lines (TypeScript; loop alone ~1,800) | ~1.4M lines (Rust) |  |
+| Dependencies | 3 (anthropic, mcp, agent-client-protocol) | 14 (litellm, pydantic, textual...) | 0 (standard library) | 22 (5 are its own packages) | 77 (52 are its own crates) |  |
 | Tools | 5 + web search (+ subagent, ask user, goal done) | bash only | 6 | 4 (+6 optional) | many | many |
 | Sessions | yes | no | no | yes, branching | yes, branching | yes, branching |
 | Compaction | yes | no | no | yes | yes | yes |
@@ -166,6 +166,7 @@ Ctrl-C stops the current turn and keeps the session valid.
 | Flag | What it does |
 |---|---|
 | `-p "..."` | Run one prompt headless and print the answer (`--json` for one JSON line with status and cost) |
+| `--acp` | Let an editor launch mini over the Agent Client Protocol |
 | `-c` / `-r <id>` | Continue the latest session, or resume one |
 | `--model`, `--effort` | Model (default: `main` in `models.json`) and effort (default `high`, or the nearest level the model takes). Subagents and the `/goal` reviewer work at the same effort or `medium`, whichever is lower (a model without `medium`: the same effort); `--models` lists the models mini knows |
 | `--base-url`, `--api`, `--key-env` | Where a model mini doesn't know runs, which format it speaks (`messages`, `responses` or `chat`) and which variable holds its key ([Models](#models)) |
@@ -187,6 +188,30 @@ Ctrl-C stops the current turn and keeps the session valid.
 ```
 
 Hosted servers with OAuth go through `mcp-remote`, which runs the login in your browser once and keeps the token. Tested with Linear. Every MCP call asks first unless `--allow` covers it (e.g. `--allow mcp__linear__list_` for Linear's read-only list tools). Tool names are `mcp__server__tool`, cut to 64 characters, the most OpenAI accepts.
+
+## Use mini in an editor
+
+Run `mini --acp` as a custom [Agent Client Protocol](https://agentclientprotocol.com/protocol/v1/overview) agent. In Zed, add this to your [settings](https://zed.dev/docs/ai/external-agents#custom-agents).
+
+```json
+{
+  "agent_servers": {
+    "mini": {
+      "type": "custom",
+      "command": "mini",
+      "args": ["--acp"]
+    }
+  }
+}
+```
+
+Use the full path to the mini executable if Zed can't find it on its PATH. Model flags such as `--model` and `--effort` go in `args`. mini uses the same provider configuration and environment variables as it does in the terminal.
+
+- Stream replies and thinking, inspect tool results and file diffs, and approve or reject gated calls in the editor. The permissions selector offers `ask`, `judge`, and `yes`. `--permissions` sets the starting mode and `--allow` still pre-approves matching calls.
+- Cancel from the editor and continue in the same thread. Use `/goal`, `/compact`, `/effort`, `/context`, and `/dream` from the composer. If the agent needs an answer, it can ask in its reply. The editor can display context usage and the cumulative USD cost when mini knows it.
+- Reopen a thread by its session ID in the same project. mini replays the conversation from its JSONL log, including turns before compaction. When the editor passes stdio MCP servers, they take precedence over local entries of the same name. On reload, a tool is available when the current server reports its frozen name and schema. Start a new thread to pick up tools added since the session began.
+
+[`src/mini/acp.py`](src/mini/acp.py) translates between mini's loop and ACP v1 over stdio. It is counted separately from the core.
 
 ## Models
 
@@ -286,7 +311,7 @@ The last column says what a model from another provider gets when a field is lef
 | `max_output` | Most tokens one response may have, thinking included; mini asks for that much | ¼ of `window`, at most 64,000 (Claude: 64,000) |
 | `efforts` | Effort levels the model accepts, lowest first | none: no effort is sent |
 | `search` | Dollars per web search the provider bills; 0 when it bills only the tokens a search adds | no web search tool |
-| `prices` | Dollars per million tokens: `input`, `output`, `cache_read` (repeated context, often a tenth of input) and `cache_write` (first time context is cached). mini multiplies each request's token counts by these and adds them up, for `--json` and the `--budget` limit. It isn't shown while you work. Or `"reported"`: the cost the provider reports with each reply, as OpenRouter does in all three formats | cost unknown: `null` in `--json`, and `--budget` refuses |
+| `prices` | Dollars per million tokens for `input`, `output`, `cache_read` (repeated context, often a tenth of input), and `cache_write` (first time context is cached). mini adds up the cost for ACP, `--json`, and the `--budget` limit. Use `"reported"` for the provider's cost per reply, as OpenRouter reports in all three formats | cost unknown: `null` in `--json`, and `--budget` refuses |
 | `prices_over_100k` | Optional higher rates for prompts over 100K tokens (Haiku 5.5 has them) | |
 | `peak_utc`, `off_peak` | Optional off-peak discount: the weekday UTC hours charged in full, and the share of the price outside them. DeepSeek: 01:00–04:00 and 06:00–10:00 UTC, half price the rest of the time and at weekends. Public holidays are priced as weekdays | |
 | `fallbacks` | Claude only: if the model declines partway, the API continues on another model | |
@@ -305,14 +330,14 @@ The last column says what a model from another provider gets when a field is lef
 - **Append-only transcript.** The system prompt and tool list are frozen at session start; nothing already sent is ever edited. Current Claude models bind thinking blocks to everything before them, so an edit would break the conversation. Later instructions are appended as system messages.
 - **Sessions.** One JSONL file per conversation under `~/.mini/sessions/<project>/`. Resuming means reading it back; a crash mid-tool is repaired on resume, by appending.
 - **Every tool call gets an answer**, including failures, denials and interrupts, so the transcript stays valid.
-- **Tools.** `read` (text, or a PNG, JPEG, GIF or WebP image the model sees, up to 3000 px a side and 20 MB of images per conversation), `write`, `edit`, `bash` (with `background` for servers and long builds: detached, output in a log under `~/.mini/jobs/`; on macOS and Linux, a command still running at its timeout goes on the same way until it ends or mini exits; each result lists what earlier calls left running and says when one ends), `find`, plus `web_search` (direct searches only, without Anthropic's code sandbox), `task` (a subagent with a fresh context that returns only its answer), `ask_user` (a question, optionally with numbered options; left out of headless runs) and `goal_done`. Errors tell the model what to do next. If a reply hits the output limit, mini tells the model and lets it continue, twice in a row; a goal pauses after that.
+- **Tools.** `read` (text, or a PNG, JPEG, GIF or WebP image the model sees, up to 3000 px a side and 20 MB of images per conversation), `write`, `edit`, `bash` (with `background` for servers and long builds: detached, output in a log under `~/.mini/jobs/`; on macOS and Linux, a command still running at its timeout goes on the same way until it ends or mini exits; each result lists what earlier calls left running and says when one ends), `find`, plus `web_search` (direct searches only, without Anthropic's code sandbox), `task` (a subagent with a fresh context that returns only its answer), `ask_user` (a question in the terminal REPL, optionally with numbered options) and `goal_done`. Errors tell the model what to do next. If a reply hits the output limit, mini tells the model and lets it continue, twice in a row; a goal pauses after that.
 - **Permissions.** Reads, searches and edits inside the project run freely. Reading outside the project, or any file that may hold secrets (`.env`, keys, `~/.ssh`, `~/.aws`, credentials files), needs approval, because whatever the model reads goes to the API and into the session file. In judge mode Jev can approve reads outside the project, but secrets and writes to files that run later always ask you. Searches never look inside those files, or inside a link that points outside the project, and `cat`/`head` lose their free pass on such paths. Read-only git (`status`, `diff`, `log`, `show`) runs without asking. Other bash commands, MCP calls, writes outside the project and writes to files that run later (`.git/`, `Makefile`, `package.json`...) ask first, or go to [Jev](https://www.productcompass.pm/p/jev-decision-model), a small decision model, in `judge` mode. Background job logs read freely. The system prompt tells the model who approves in this session, and a note tells it when `/permissions` changes that. This is a gate, not a sandbox.
 - **`/goal`.** The model keeps working until it calls `goal_done`. The harness then runs `--verify`, and a reviewer subagent with an empty context checks the work. The worker never grades itself.
-- **Cost.** Every request is priced from its token usage with the rates in `models.json` and summed. It isn't shown while you work: `--json` reports it, and `--budget` uses it to stop a long goal run.
+- **Cost.** mini adds up request costs from token usage or provider billing. ACP and `--json` report the total when known, and `--budget` uses it to stop a long goal run.
 
 ## Left out on purpose
 
-A full-screen UI, hooks, plugins, a sandbox, checkpoints (use git), forked or parallel subagents, switching models mid-session, and editor integration.
+A full-screen UI, hooks, plugins, a sandbox, checkpoints (use git), forked or parallel subagents, and switching models mid-session.
 
 ## Tests
 
@@ -320,4 +345,4 @@ A full-screen UI, hooks, plugins, a sandbox, checkpoints (use git), forked or pa
 uv run pytest -q
 ```
 
-245 offline tests (241 run on macOS and Linux) against a scripted fake client, scripted Responses and Chat Completions streams, and a real MCP stdio server. They check the invariants above: append-only requests, an answer for every tool call, resume, compaction, interrupts, goal mode, subagent isolation, and which settings a model gets from its family, the file and the flags. `AGENTS.md` has the rules for changing the code.
+254 offline tests cover the agent loop, the Responses and Chat Completions translations, and MCP over stdio. The ACP tests drive mini over subprocess pipes with the real ACP SDK client and scripted replies. They include prompts through the installed launcher against loopback endpoints for Messages and Responses. The tests check streaming, edits, permissions, cancellation, replay after restart, and that ACP sessions preserve the same transcript invariants. `AGENTS.md` has the rules for changing the code.

@@ -137,7 +137,7 @@ def group_running(pgid: int) -> bool:
     return False
 
 
-def run_shell(command: str, cwd, timeout: int, keep=False) -> tuple[int | None, str]:
+def run_shell(command: str, cwd, timeout: int, keep=False, cancel=None) -> tuple[int | None, str]:
     """Run a shell command and return (exit code, output). The call waits on the shell, not on its output, so a job it
     leaves running with & doesn't hold it. Ctrl-C kills the whole process group (tree, on Windows), and so does the
     timeout, unless keep: then the command runs on until it ends or mini exits, and the code is None. Never keep on
@@ -145,7 +145,7 @@ def run_shell(command: str, cwd, timeout: int, keep=False) -> tuple[int | None, 
     proc, log = (spawn([BASH or "/bin/sh", "-c", EVAL], cwd, command=command) if BASH or not WINDOWS
                  else spawn(command, cwd, shell=True))
     try:
-        code = proc.wait(timeout)
+        code = cancel.wait_process(proc, timeout) if cancel else proc.wait(timeout)
         if not keep and not WINDOWS:  # the goal's verify: whatever it left running with & goes too
             stop(proc)
         return code, log.read_text(encoding="utf-8", errors="replace")
@@ -322,6 +322,9 @@ class Approver:
             self.reason += (" Nobody can approve it in this run, so it was denied: try a smaller step, stay inside "
                             "the project, or ask the user to rerun with --allow.")
             return False
+        return self.ask(kind, detail)
+
+    def ask(self, kind, detail):
         # Every row carries a marker content can't fake, and nothing taller than a screen is shown at all.
         cols = max(shutil.get_terminal_size().columns - 6, 20)
         rows = [r[i:i + cols] for r in printable(detail, kind == "write").split("\n") for i in range(0, len(r) or 1, cols)]
@@ -334,9 +337,10 @@ class Approver:
 
 
 class LocalTools:
-    def __init__(self, cwd: str, approver: Approver):
+    def __init__(self, cwd: str, approver: Approver, cancel=None, changed=None):
         self.cwd = Path(cwd).resolve()
         self.approver = approver
+        self.cancel, self.changed = cancel, changed  # Stop a search cooperatively and show exact committed diffs.
         self.seen: dict[Path, float] = {}  # path -> mtime when the model last read or wrote it
         self.jobs = (session.HOME / "jobs").resolve()  # background job logs: start_job writes them
         self.held = 0  # base64 bytes of images in the transcript; the Agent resets it on resume and compaction
@@ -444,6 +448,12 @@ class LocalTools:
         more = f"\n[lines {start}-{end} of {len(lines)}; continue with offset={end + 1}]" if end < len(lines) else ""
         return "\n".join(shown) + more
 
+    def _write_text(self, path, old, new):
+        path.write_text(new, newline="", encoding="utf-8")
+        self.seen[path] = path.stat().st_mtime
+        if self.changed:
+            self.changed(path, old, new)
+
     def write(self, path: str, content: str) -> str:
         p = self._path(path)
         if p.exists() and p.stat().st_mtime != self.seen.get(p):
@@ -451,12 +461,13 @@ class LocalTools:
         if self._ask(p) and not self.approver.ok("write", f"{p}\n{content}"):
             raise ToolError("User denied this write (outside the project, or a file that runs later)." + self.approver.reason)
         p.parent.mkdir(parents=True, exist_ok=True)
+        old_text = None
         if p.exists():
             with p.open(newline="", encoding="utf-8", errors="replace") as f:
-                if "\r\n" in f.read():  # keep a Windows file's line endings
+                old_text = f.read()
+                if "\r\n" in old_text:  # keep a Windows file's line endings
                     content = content.replace("\r\n", "\n").replace("\n", "\r\n")
-        p.write_text(content, newline="", encoding="utf-8")
-        self.seen[p] = p.stat().st_mtime
+        self._write_text(p, old_text, content)
         return f"Wrote {len(content.splitlines())} lines to {p}"
 
     def edit(self, path: str, old: str, new: str, replace_all: bool = False) -> str:
@@ -481,15 +492,14 @@ class LocalTools:
         if n == 0:
             done, hits = loose_edit(text, old, new)
             if done is not None:
-                p.write_text(done, newline="", encoding="utf-8")
-                self.seen[p] = p.stat().st_mtime
+                self._write_text(p, text, done)
                 return f"Edited {p} (1 replaced, ignoring line endings and trailing whitespace)"
             raise ToolError(f"`old` matches {hits} places once whitespace is ignored. Add context." if hits else
                             "`old` not found. It must match the file exactly, including whitespace." + closest(text, old))
         if n > 1 and not replace_all:
             raise ToolError(f"`old` appears {n} times. Add context to make it unique, or set replace_all.")
-        p.write_text(text.replace(old, new) if replace_all else text.replace(old, new, 1), newline="", encoding="utf-8")
-        self.seen[p] = p.stat().st_mtime
+        done = text.replace(old, new) if replace_all else text.replace(old, new, 1)
+        self._write_text(p, text, done)
         return f"Edited {p} ({n if replace_all else 1} replaced)"
 
     def find(self, name: str = "*", contains: str = "", path: str = ".") -> str:
@@ -502,9 +512,11 @@ class LocalTools:
             raise ToolError("User denied this search (outside the project, or a file that may hold secrets)."
                             + self.approver.reason)
         end, walk = time.monotonic() + 30, os.walk(root) if root.is_dir() else [(root.parent, [], [root.name])]
-        for d, dirs, files in walk:
+        for d, dirs, files in (self.cancel.check_each(walk) if self.cancel else walk):
             dirs[:] = sorted(x for x in dirs if not x.startswith(".") and x not in ("node_modules", "__pycache__"))
-            for p in (Path(d, f) for f in sorted(fnmatch.filter(files, name))):
+            matches = sorted(fnmatch.filter(files, name))
+            for f in (self.cancel.check_each(matches) if self.cancel else matches):
+                p = Path(d, f)
                 shown = (os.path.relpath(p, self.cwd) if self.cwd in p.parents else str(p)).replace(os.sep, "/").replace("\n", "\\n")
                 try:  # names are listed; secrets' contents aren't searched, nor what a link outside the project points at
                     if rx and p != root and (self._private(p) or self._private(p.resolve())):
@@ -532,7 +544,7 @@ class LocalTools:
         if background:
             return start_job(command, self.cwd) + still_running(earlier)
         try:
-            code, out = run_shell(command, self.cwd, max(timeout, 1), keep=not WINDOWS)
+            code, out = run_shell(command, self.cwd, max(timeout, 1), keep=not WINDOWS, cancel=self.cancel)
         except subprocess.TimeoutExpired:  # Windows only (see run_shell)
             raise ToolError(f"Timed out after {timeout}s, so it was stopped.")
         code = 128 - code if code and code < 0 else code  # killed by signal N: 128+N, as bash and the job logs say

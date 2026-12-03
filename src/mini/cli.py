@@ -60,12 +60,14 @@ class UI:
         if not self.silent:
             print(self.indent + s)
 
-    def tool_call(self, name, args):
+    def tool_call(self, use):
+        name, args = use["name"], use["input"]
         brief = json.dumps(args)[:120] if name == "find" else (
             args.get("command") or args.get("path") or args.get("prompt") or json.dumps(args)[:120])
         self._say(f"{CYA}→ {name}{OFF} {printable(str(brief).splitlines()[0][:150]) if brief else ''}")
 
     def tool_result(self, out, err):
+        out = out if isinstance(out, str) else out[0]["text"]
         self._say(f"  {RED if err else DIM}{printable((out.strip().splitlines() or [''])[0][:150])}{OFF}")
 
     def note(self, s):
@@ -108,14 +110,29 @@ def context_report(agent) -> str:
             + f"\n  ({how}; {agent.model} · session {agent.session.id})")
 
 
-def print_goal(g):
-    print("No goal." if not g else CONTROL.sub("", f"Goal [{g['status']}] {g['objective']}\n  {g['turns']} turns "
-          f"({g['max_turns']} per run)" + (f" · {g['note']}" if g.get("note") else "")))
+def print_goal(g, say=print):
+    say("No goal." if not g else CONTROL.sub("", f"Goal [{g['status']}] {g['objective']}\n  {g['turns']} turns "
+        f"({g['max_turns']} per run)" + (f" · {g['note']}" if g.get("note") else "")))
+
+
+def configure_model(args, name):
+    try:
+        prices = [float(x) for x in args.prices.split(",")] if args.prices not in (None, "reported") else None
+    except ValueError:
+        sys.exit("--prices takes numbers: input,output[,cache read,cache write] in $ per million tokens.")
+    if prices and not 2 <= len(prices) <= 4:
+        sys.exit("--prices takes 2 to 4 numbers: input,output[,cache read,cache write].")
+    given = {"base_url": args.base_url, "api": args.api, "key": args.key_env, "window": args.window, "prices": prices and {
+        "input": prices[0], "output": prices[1], "cache_read": (prices + [prices[0]] * 2)[2], "cache_write": (prices + [prices[0]] * 2)[3]}
+        or args.prices}
+    if any(v is not None for v in given.values()):
+        MODELS[name] = {**MODELS.get(name, {}), **{k: v for k, v in given.items() if v is not None}}
 
 
 def main():
     p = argparse.ArgumentParser(prog="mini", description="A minimal agent harness.")
     p.add_argument("-p", "--prompt", help="run one prompt headless and print the answer")
+    p.add_argument("--acp", action="store_true", help="serve the Agent Client Protocol on stdio")
     p.add_argument("-c", "--continue", dest="cont", action="store_true", help="continue the latest session")
     p.add_argument("-r", "--resume", help="resume a session by id prefix")
     p.add_argument("--model", help="main model (default from models.json)")
@@ -152,6 +169,11 @@ def main():
                 k.SetConsoleMode(h, mode.value | 0x4)  # ENABLE_VIRTUAL_TERMINAL_PROCESSING
     for s in (sys.stdout, sys.stderr):  # a pipe on Windows defaults to the locale's code page, which can't print →
         s.reconfigure(encoding="utf-8", errors="replace")
+    if args.acp:
+        with os.fdopen(os.dup(1), "wb") as output:
+            os.dup2(2, 1)  # Keep the wire private before importing the SDK or launching any children.
+            from .acp import serve
+            return serve(args, output, p.error)
     if args.models:  # listing Claude models needs an Anthropic key; the others are always listed, "gpt-*": any gpt-...
         claude = [m.id for m in anthropic.Anthropic().models.list()] if os.environ.get("ANTHROPIC_API_KEY") else []
         return print(*claude, *[m for m in MODELS if other(m)], sep="\n")
@@ -171,19 +193,8 @@ def main():
         session = Session.find(cwd, args.resume)
         if not session:
             sys.exit("No session found.")
-    try:
-        prices = [float(x) for x in args.prices.split(",")] if args.prices not in (None, "reported") else None
-    except ValueError:
-        sys.exit("--prices takes numbers: input,output[,cache read,cache write] in $ per million tokens.")
-    if prices and not 2 <= len(prices) <= 4:
-        sys.exit("--prices takes 2 to 4 numbers: input,output[,cache read,cache write].")
-    given = {"base_url": args.base_url, "api": args.api, "key": args.key_env, "window": args.window, "prices": prices and {
-        "input": prices[0], "output": prices[1], "cache_read": (prices + [prices[0]] * 2)[2], "cache_write": (prices + [prices[0]] * 2)[3]}
-        or args.prices}
-    if any(v is not None for v in given.values()):  # for this run's model: the resumed session's, the one named, the default
-        meta = next((e for e in session.events() if e["kind"] == "meta"), {}) if session else {}
-        name = meta.get("model") or args.model or MAIN_MODEL
-        MODELS[name] ={**MODELS.get(name, {}), **{k: v for k, v in given.items() if v is not None}}
+    meta = next((e for e in session.events() if e["kind"] == "meta"), {}) if session else {}
+    configure_model(args, meta.get("model") or args.model or MAIN_MODEL)
 
     def new(s, model=None):
         agent = Agent(cwd, s, ui, approver, hub=hub, skills=skills, model=model or args.model, effort=args.effort or "high")
@@ -242,14 +253,47 @@ def repl(agent, new):
             print(f"{RED}! {type(e).__name__}: {e}{OFF}")
 
 
+def set_permissions(agent, mode):
+    if mode in ("ask", "judge", "yes") and mode != agent.approver.mode:
+        agent.approver.auto, agent.approver.use_judge = mode == "yes", mode == "judge"
+        agent.pending_system.append(approval(agent.approver))
+
+
+def session_command(agent, cmd, rest, say=print, harness=False):
+    if cmd == "/context":
+        say(context_report(agent))
+    elif cmd == "/effort":
+        if rest and rest not in agent.efforts:
+            say(f"{agent.model} has no effort {rest}")
+        agent.effort = rest if rest in agent.efforts else agent.effort
+        say(f"effort {agent.effort} · {agent.model} takes {', '.join(agent.efforts) or 'no effort setting'}")
+    elif cmd == "/dream":
+        agent.maybe_compact()
+        return agent.turn(DREAM, harness=harness)
+    elif cmd == "/compact":
+        agent.compact()
+    elif cmd == "/goal":
+        if rest in ("", "status"):
+            return print_goal(agent.goal, say)
+        if rest == "clear":
+            agent.clear_goal()
+            return say("Goal cleared.")
+        if rest == "resume" and (not agent.goal or agent.goal["status"] not in ("paused", "active")):
+            return say("No paused goal.")
+        g = agent.run_goal() if rest == "resume" else agent.set_goal(
+            rest, agent.goal_defaults.get("verify"), agent.goal_defaults.get("max_turns", 25), agent.goal_defaults.get("budget"))
+        print_goal(g, say)
+        return g
+
+
 def command(agent, line, new):
     cmd, _, rest = line.partition(" ")
     rest = rest.strip()
     cwd = os.getcwd()
     if cmd == "/help":
         print(HELP)
-    elif cmd == "/context":
-        print(context_report(agent))
+    elif cmd in ("/context", "/effort", "/dream", "/compact", "/goal"):
+        session_command(agent, cmd, rest)
     elif cmd == "/new":
         agent = new(Session.create(cwd), rest or None)
         print(f"{DIM}new session {agent.session.id}{OFF}")
@@ -268,34 +312,8 @@ def command(agent, line, new):
         if agent.goal:
             print_goal(agent.goal)
     elif cmd == "/permissions":
-        if rest in ("ask", "judge", "yes") and rest != agent.approver.mode:
-            agent.approver.auto, agent.approver.use_judge = rest == "yes", rest == "judge"
-            agent.pending_system.append(approval(agent.approver))  # the system prompt is frozen
+        set_permissions(agent, rest)
         print(f"permissions {agent.approver.mode} · ask, judge or yes")
-    elif cmd == "/effort":
-        if rest and rest not in agent.efforts:
-            print(f"{agent.model} has no effort {rest}")
-        agent.effort = rest if rest in agent.efforts else agent.effort
-        print(f"effort {agent.effort} · {agent.model} takes {', '.join(agent.efforts) or 'no effort setting'}")
-    elif cmd == "/dream":
-        agent.maybe_compact()
-        agent.turn(DREAM)
-    elif cmd == "/compact":
-        agent.compact()
-    elif cmd == "/goal":
-        if rest in ("", "status"):
-            print_goal(agent.goal)
-        elif rest == "clear":
-            agent.clear_goal()
-            print("Goal cleared.")
-        elif rest == "resume":
-            if agent.goal and agent.goal["status"] in ("paused", "active"):
-                print_goal(agent.run_goal())
-            else:
-                print("No paused goal.")
-        else:
-            print_goal(agent.set_goal(rest, agent.goal_defaults.get("verify"), agent.goal_defaults.get("max_turns", 25),
-                                      agent.goal_defaults.get("budget")))
     elif cmd.startswith("/"):
         print(f"Unknown command {cmd}. /help lists them.")
     else:

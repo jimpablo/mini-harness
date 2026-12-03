@@ -182,9 +182,11 @@ class Agent:
     unpriced = False  # a reply came from a model without prices, so the cost is unknown
 
     def __init__(self, cwd, session: Session, ui, approver, hub=None, skills=(), model=None, effort="high", sub=False,
-                 client=None):
+                 client=None, cancel=None):
         self.cwd, self.session, self.ui, self.approver, self.hub = cwd, session, ui, approver, hub
-        self.local, self.effort, self.compact_failed_at = LocalTools(cwd, approver), effort, 0
+        self.cancel = cancel  # An editor cancellation arrives on the protocol thread.
+        self.local = LocalTools(cwd, approver, cancel=cancel, changed=getattr(ui, "changed", None))
+        self.effort, self.compact_failed_at = effort, 0
         self.pending_system, self.goal_claim = [], None
         meta, self.messages, self.goal, self.cost, self.last_context = session.load()
         if meta:  # resume: replay the frozen prompt and tools byte for byte
@@ -214,7 +216,7 @@ class Agent:
             self.tools = [{"name": x, **SCHEMAS[x]} for x in names]
             if not sub:
                 skip = {"task": os.environ.get("MINI_NO_TASK") == "1",  # MINI_NO_TASK: one loop does it all
-                        "ask_user": not approver.interactive}  # headless: nobody would answer
+                        "ask_user": not approver.interactive or cancel is not None}  # headless: nobody would answer
                 self.tools += [{"name": x, **s} for x, s in EXTRA_SCHEMAS.items() if not skip.get(x)]
                 if "base_url" in cfg and "task" in [x["name"] for x in self.tools]:  # one model: subagents use it
                     self.tools[[x["name"] for x in self.tools].index("task")] = {
@@ -224,7 +226,7 @@ class Agent:
             if os.environ.get("MINI_NO_WEB") != "1" and "search" in cfg:  # MINI_NO_WEB: benchmarks that forbid it
                 self.tools.append(WEB_SEARCH)
             self.system = build_system(cwd, list(skills), hub.errors if hub else [], sub, self.model,
-                                       "task" in [x["name"] for x in self.tools], approval(approver), low)
+                                       "task" in [x["name"] for x in self.tools], approval(approver), low, editor=cancel is not None)
             session.append("meta", model=self.model, cwd=str(cwd), system=self.system, tools=self.tools)
         self.other = other(self.model)  # None for Claude
         self.cfg = cfg = model_config(self.model)
@@ -232,14 +234,17 @@ class Agent:
         if self.effort not in self.efforts:  # e.g. a subagent's "medium" on DeepSeek; none at all on many local models
             want, near = ("low", 0) if sub else ("high", -1)  # else the nearest end of what it takes
             self.effort = want if want in self.efforts else self.efforts[near] if self.efforts else None
-        if client or not self.other:
-            self.client = client or anthropic.Anthropic()
-            return
-        key = self.other.get("key") and os.environ[self.other["key"]]  # a local server may need none
-        if self.other.get("api") in ("responses", "chat"):  # OpenAI's formats: GPT, Grok, Gemini, local servers
-            self.client = (responses if self.other["api"] == "responses" else chat).Client(self.other["base_url"], key)
-        else:  # an explicit key, never None: the SDK would fall back to the Anthropic key in the environment
-            self.client = anthropic.Anthropic(base_url=self.other["base_url"], api_key=key or "none")
+        self.client = client or self.model_client(cfg)
+
+    @staticmethod
+    def model_client(cfg):
+        if "base_url" not in cfg:
+            return anthropic.Anthropic()
+        key = cfg.get("key") and os.environ[cfg["key"]]  # a local server may need none
+        if cfg.get("api") in ("responses", "chat"):
+            return (responses if cfg["api"] == "responses" else chat).Client(cfg["base_url"], key)
+        # An explicit key, never None: the SDK would fall back to the Anthropic key in the environment.
+        return anthropic.Anthropic(base_url=cfg["base_url"], api_key=key or "none")
 
     # --- transcript -------------------------------------------------------
     def add(self, message: dict, harness=False):
@@ -289,23 +294,27 @@ class Agent:
         return kw
 
     def call(self, paused=()):
-        """Stream one response. A transient failure mid-stream gets three more tries, 2, 4 and 8 s apart; before the
-        stream starts, the SDK's own retries apply, so they aren't stacked. A failed attempt leaves no trace in the
-        transcript: turn() appends only a response that came back whole."""
+        return self.stream_reply(self.client, self.ui, self.request_args(paused))
+
+    @staticmethod
+    def stream_reply(client, ui, kwargs):
+        """A transient failure mid-stream gets three more tries, 2, 4 and 8 s apart. Before the stream starts the
+        SDK's own retries apply, so they aren't stacked. A failed attempt leaves no trace in the transcript:
+        turn() appends only a response that came back whole."""
         for wait in (2, 4, 8, 0):
             started = False
             try:
-                with self.client.beta.messages.stream(**self.request_args(paused)) as stream:
+                with client.beta.messages.stream(**kwargs) as stream:
                     started, ev = True, None  # the request went through
                     for ev in stream:
                         if ev.type == "content_block_delta":
                             if ev.delta.type == "text_delta":
-                                self.ui.text(ev.delta.text)
+                                ui.text(ev.delta.text)
                             elif ev.delta.type == "thinking_delta":
-                                self.ui.thinking(ev.delta.thinking)
-                        elif ev.type == "message_delta" and getattr(ev.usage, "cost", None) is not None:  # OpenRouter's
-                            stream.current_message_snapshot.usage.cost = ev.usage.cost  # billed cost; the SDK drops it
-                    resp = stream.get_final_message() if ev else None  # no stop reason: cut off, which raises nothing
+                                ui.thinking(ev.delta.thinking)
+                        elif ev.type == "message_delta" and getattr(ev.usage, "cost", None) is not None:
+                            stream.current_message_snapshot.usage.cost = ev.usage.cost  # OpenRouter bills it; the SDK drops it
+                    resp = stream.get_final_message() if ev else None  # a cutoff can end the stream without raising
                     if not (resp and resp.stop_reason):
                         raise anthropic.APIConnectionError(message="the stream ended before the response was complete",
                                                            request=stream.response.request)
@@ -313,9 +322,9 @@ class Agent:
             except Exception as e:
                 if not (wait and started and transient(e)):
                     raise
-                self.ui.end_message()
-                self.ui.warn(f"request failed ({e}); retrying in {wait}s")
-                time.sleep(wait)  # Ctrl-C here interrupts the turn, as during the stream
+                ui.end_message()
+                ui.warn(f"request failed ({e}); retrying in {wait}s")
+                time.sleep(wait)  # Ctrl-C interrupts the retry wait, as during the stream
 
     def track(self, resp):
         u = resp.usage
@@ -354,6 +363,14 @@ class Agent:
             cost += n(u.server_tool_use.web_search_requests) * self.search_price
         return cost
 
+    @staticmethod
+    def judge_request(state):
+        req = urllib.request.Request(JUDGE_URL, json.dumps({"model": JUDGE_MODEL, "state": state, "questions": {
+            "verdict": JUDGE}}).encode(), {"Content-Type": "application/json",
+                                          "Authorization": f"Bearer {os.environ.get('OPENROUTER_API_KEY', '')}"})
+        with responses.opener.open(req, timeout=20) as r:  # a redirect would carry the key to another host
+            return json.loads(r.read())
+
     def judge(self, kind, detail):
         """Jev, a decision model, rules on risky actions. It sees the user's words and the action, nothing else:
         not the agent's reasoning or tool output, which files and web pages can steer."""
@@ -367,12 +384,8 @@ class Agent:
         asked += [f"(goal) {self.goal['objective'][:2000]}"] if self.goal and self.goal["status"] == "active" else []
         state = (f"Working directory: {self.cwd}\n\nThe user's recent messages, oldest first:\n"
                  + "\n---\n".join(asked or ["(none)"]) + f"\n\nThe action ({kind}), as one quoted string:\n{json.dumps(detail)}")
-        req = urllib.request.Request(JUDGE_URL, json.dumps({"model": JUDGE_MODEL, "state": state, "questions": {
-            "verdict": JUDGE}}).encode(), {"Content-Type": "application/json",
-                                          "Authorization": f"Bearer {os.environ.get('OPENROUTER_API_KEY', '')}"})
         try:
-            with responses.opener.open(req, timeout=20) as r:  # a redirect would carry the key to another host
-                out = json.loads(r.read())
+            out = self.judge_request(state)
             v, cost = out["answers"]["verdict"], n(out.get("usage", {}).get("cost"))
             self.cost += cost
             self.session.append("usage", cost=cost, judge=v)
@@ -445,13 +458,15 @@ class Agent:
     def run_tools(self, uses, stop="tool_use"):
         results, interrupted = [], False
         for u in uses:
-            self.ui.tool_call(u["name"], u["input"])
+            self.ui.tool_call(u)
             if stop != "tool_use":
                 out, err = f"Not run: the response ended ({stop}) before this call was complete.", True
             elif interrupted:
                 out, err = "Not run: interrupted by the user.", True
             else:
                 try:
+                    if self.cancel and self.cancel.is_set():
+                        raise KeyboardInterrupt
                     out, err = self.dispatch(u["name"], u["input"]), False
                 except KeyboardInterrupt:
                     interrupted, out, err = True, "Interrupted by the user.", True
@@ -459,7 +474,7 @@ class Agent:
                     out, err = str(e), True
                 except Exception as e:
                     out, err = f"{type(e).__name__}: {e}", True
-            self.ui.tool_result(out if isinstance(out, str) else out[0]["text"], err)  # a list: read's text and image
+            self.ui.tool_result(out, err)
             r = {"type": "tool_result", "tool_use_id": u["id"], "content": truncate(out) if isinstance(out, str) else out}
             results.append({**r, "is_error": True} if err else r)
         return results, interrupted
@@ -473,6 +488,8 @@ class Agent:
         if name == "task":
             return self.run_subagent(args["prompt"], args.get("model"))
         if name == "ask_user":
+            if self.cancel:
+                raise ToolError("Ask your question in your next reply so the editor user can answer in a new prompt.")
             if not self.approver.interactive:
                 return "Nobody can answer: this is a headless run. Assume what's most reasonable, say so, go on."
             self.ui.end_message()
@@ -504,9 +521,9 @@ class Agent:
         effort, ladder = self.effort, self.efforts  # never above the lead: medium at most (no medium: the lead's level)
         if "medium" in ladder and effort in ladder and ladder.index(effort) > ladder.index("medium"):
             effort = "medium"
-        child = Agent(self.cwd, Session(path), self.ui.child(), self.approver, model=model, sub=True,
-                      effort=os.environ.get("MINI_SUB_EFFORT") or effort,  # MINI_SUB_EFFORT: the user asks for a level
-                      client=self.client)
+        child = type(self)(self.cwd, Session(path), self.ui.child(), self.approver, model=model, sub=True,
+                           effort=os.environ.get("MINI_SUB_EFFORT") or effort,  # MINI_SUB_EFFORT: the user asks for a level
+                           client=self.client, cancel=self.cancel)
         stop = child.turn(prompt)
         self.cost += child.cost
         self.session.append("usage", cost=round(child.cost, 6), subagent=path.name)
@@ -656,7 +673,7 @@ class Agent:
         if cmd:
             self.ui.note(f"verifying: {cmd}")
             try:
-                code, out = run_shell(cmd, self.cwd, 600)  # killed at the timeout: a verdict needs the command to end
+                code, out = run_shell(cmd, self.cwd, 600, cancel=self.cancel)  # a verdict needs the command to end
             except subprocess.TimeoutExpired:
                 return False, f"`{cmd}` timed out after 600s."
             if code:
