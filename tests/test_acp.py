@@ -52,12 +52,14 @@ class TestEditorClient:
 
 
 @asynccontextmanager
-async def editor(root, *args, outcomes=(), notices=False, installed=False):
+async def editor(root, *args, outcomes=(), notices=False, installed=False, posix_jobs=False):
     root = root.resolve()
     home = root / "home"
     home.mkdir(exist_ok=True)
     env = {"MINI_HOME": str(home), "ACP_TEST_DIR": str(root), "PYTHONUTF8": "1",
            "MINI_MODEL": "claude-opus-5-5", "MINI_NO_WEB": "1", "MINI_NO_TASK": "0", "MINI_COMPACT_AT": "200000"}
+    if posix_jobs:
+        env["ACP_TEST_POSIX_JOBS"] = "1"
     client = TestEditorClient(outcomes)
     raw = []
     requests = root / "requests.jsonl"
@@ -375,6 +377,104 @@ def test_acp_mode_policy_and_editor_mcp_are_used_without_changing_frozen_tools(t
     assert any("permissions judge" in m["content"] for m in requests[2]["messages"] if m["role"] == "system")
     assert all(name in [t["name"] for t in r["tools"]] for r in requests)
     verify_sessions(tmp_path, requests)
+
+
+def test_acp_sessions_only_list_and_stop_their_own_jobs(tmp_path):
+    script(tmp_path,
+           step(tool("bash", {"command": "echo owner timeout", "timeout": 1}, "owner-timeout"),
+                tool("bash", {"command": "echo owner background", "background": True}, "owner-background"),
+                stop="tool_use"),
+           step(text("Owner jobs started.")),
+           step(tool("bash", {"command": "echo visitor"}, "visitor-list"),
+                tool("bash", {"command": "kill -- -41001"}, "foreign-stop"),
+                tool("bash", {"command": "echo visitor timeout", "timeout": 1}, "visitor-timeout"),
+                tool("bash", {"command": "echo visitor stop", "timeout": 1}, "visitor-stop-start"),
+                tool("bash", {"command": "kill -- -41004"}, "own-stop"), stop="tool_use"),
+           step(text("Visitor jobs checked.")),
+           step(tool("bash", {"command": "echo owner"}, "owner-list"), stop="tool_use"),
+           step(text("Owner jobs checked.")))
+
+    async def journey():
+        cwd = str(tmp_path)
+        async with editor(tmp_path, "--permissions", "ask", outcomes=("reject",), posix_jobs=True) as (agent, ui):
+            owner = (await agent.new_session(cwd=cwd, mcp_servers=[])).session_id
+            visitor = (await agent.new_session(cwd=cwd, mcp_servers=[])).session_id
+            assert await prompt(agent, owner, "Start the owner jobs.") == "end_turn"
+            assert await prompt(agent, visitor, "Check the visitor jobs.") == "end_turn"
+            assert await prompt(agent, owner, "Check the owner jobs.") == "end_turn"
+
+            owner_log = final_call(ui, "owner-list").content[0].content.text
+            visitor_log = final_call(ui, "visitor-list").content[0].content.text
+            assert (visitor_log, [p.tool_call_id for p in ui.permissions], final_call(ui, "foreign-stop").status) == (
+                "[no output]", ["foreign-stop"], "failed")
+            assert final_call(ui, "own-stop").status == "completed"
+            assert "pid 41001" in owner_log and "job-41001.log" in owner_log
+            assert "pid 41002" in owner_log and "job-41002.log" in owner_log
+            assert "41003" not in owner_log and "41004" not in owner_log
+        assert set((tmp_path / "exited-jobs.txt").read_text().splitlines()) == {"41001", "41003"}
+
+    asyncio.run(journey())
+    requests = read_requests(tmp_path)
+    for first_prompt in ("Start the owner jobs.", "Check the visitor jobs."):
+        matching = [r for r in requests if r["messages"][0]["content"] == first_prompt]
+        assert len(matching) >= 2
+        assert_append_only(matching)
+    assert len(requests) == 6
+
+
+def test_acp_goal_reviewer_gets_its_own_permission_tool_call(tmp_path):
+    script(tmp_path,
+           step(tool("goal_done", {"evidence": "ready for review"}, "goal-claim"), stop="tool_use"),
+           step(text("Ready for review.")),
+           step(tool("bash", {"command": "echo reviewed > reviewed.txt"}, "reviewer-bash"), stop="tool_use"),
+           step(text("VERDICT: DONE")))
+
+    async def journey():
+        async with editor(tmp_path, "--permissions", "ask", outcomes=("allow",)) as (agent, ui):
+            sid = (await agent.new_session(cwd=str(tmp_path), mcp_servers=[])).session_id
+            assert await prompt(agent, sid, "/goal check the work") == "end_turn"
+            assert len(ui.permissions) == 1
+            permission, = ui.permissions
+            assert permission.tool_call_id not in {"goal-claim", "reviewer-bash"}
+            assert "echo reviewed > reviewed.txt" in permission.content[0].content.text
+            start = next(u for u in ui.updates if u.session_update == "tool_call" and u.tool_call_id == permission.tool_call_id)
+            finish = final_call(ui, permission.tool_call_id)
+            assert start.kind == "execute" and start.status == "pending" and finish.status == "completed"
+            assert ui.updates.index(final_call(ui, "goal-claim")) < ui.updates.index(start) < ui.updates.index(finish)
+            assert (tmp_path / "reviewed.txt").read_text().strip() == "reviewed"
+            assert any("Goal [done]" in chunk for chunk in chunks(ui))
+
+    asyncio.run(journey())
+    verify_sessions(tmp_path, read_requests(tmp_path))
+
+
+def test_acp_warning_and_note_fallbacks_are_live_only(tmp_path):
+    diagnostic = "provider-only diagnostic fixture"
+    script(tmp_path, step(error=diagnostic),
+           step({"type": "compaction", "content": "Summary.", "signature": "summary-sig"}, method="create", stop="compaction"))
+
+    async def journey():
+        cwd = str(tmp_path)
+        async with editor(tmp_path) as (agent, ui):
+            sid = (await agent.new_session(cwd=cwd, mcp_servers=[])).session_id
+            with pytest.raises(RequestError):
+                await prompt(agent, sid, "Get a provider warning.")
+            assert await prompt(agent, sid, "/compact") == "end_turn"
+            assert await prompt(agent, sid, "/effort") == "end_turn"
+            assert any(diagnostic in chunk for chunk in chunks(ui))
+            assert "compacted\n" in chunks(ui)
+        async with editor(tmp_path) as (agent, ui):
+            await agent.load_session(cwd=cwd, session_id=sid, mcp_servers=[])
+            assert chunks(ui, "user_message_chunk") == ["Get a provider warning.", "/compact", "/effort"]
+            assert any(chunk.startswith("effort ") for chunk in chunks(ui))
+            assert all(diagnostic not in chunk and chunk != "compacted\n" for chunk in chunks(ui))
+        path, = (tmp_path / "home").glob("sessions/*/*.jsonl")
+        records = Session(path).events()
+        assert diagnostic not in path.read_text(encoding="utf-8")
+        assert all(e.get("text") != "compacted\n" for e in records)
+
+    asyncio.run(journey())
+    verify_sessions(tmp_path, read_requests(tmp_path))
 
 
 def sse(*events):

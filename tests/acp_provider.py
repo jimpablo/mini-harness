@@ -39,6 +39,8 @@ class ScriptModel:
             f.write(json.dumps({"method": method, "pid": os.getpid(), **kwargs}) + "\n")
         step = json.loads((self.root / "script.json").read_text(encoding="utf-8"))[index]
         assert step.get("method", "stream") == method
+        if "error" in step:
+            raise RuntimeError(step["error"])
         blocks = step["blocks"]
         for b in blocks:
             if b.get("input", {}).get("command") == "TEST_LONG_SHELL":
@@ -68,9 +70,48 @@ def judge(state):
     return {"answers": {"verdict": {"choice": "allow", "confidence": 1.0}}}
 
 
+def simulate_posix_jobs():
+    """Replace only the process boundary so Windows can exercise POSIX job bookkeeping."""
+    from mini import tools
+
+    root = Path(os.environ["ACP_TEST_DIR"])
+    pids = {"echo owner timeout": 41001, "echo owner background": 41002,
+            "echo visitor timeout": 41003, "echo visitor stop": 41004}
+    running = {}
+
+    def spawn(args, cwd, shell=False, command=None):
+        pid = pids.get(command, 41999)
+        proc = SimpleNamespace(pid=pid, returncode=None)
+        log = root / f"job-{pid}.log"
+        log.write_text("", encoding="utf-8")
+
+        def wait(timeout=None):
+            if pid in (41001, 41003, 41004):
+                raise subprocess.TimeoutExpired(command, timeout)
+            if command.startswith("kill -- -"):
+                running[int(command.removeprefix("kill -- -"))].returncode = -15
+            proc.returncode = 0
+            return 0
+
+        proc.wait, proc.poll = wait, lambda: proc.returncode
+        running[pid] = proc
+        return proc, log
+
+    def stop(proc, sig=None):
+        with (root / "exited-jobs.txt").open("a", encoding="utf-8") as f:
+            f.write(f"{proc.pid}\n")
+
+    tools.WINDOWS = False
+    tools.spawn, tools.reap, tools.stop = spawn, lambda *args: None, stop
+    tools.group_running = lambda pid: False
+
+
 if __name__ == "__main__":
     import acp_provider
     from mini import acp, cli
+
+    if os.environ.get("ACP_TEST_POSIX_JOBS") == "1":
+        simulate_posix_jobs()
 
     def run(args, output, argument_error):
         print("agent diagnostic", flush=True)

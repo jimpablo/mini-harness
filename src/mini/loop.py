@@ -524,6 +524,7 @@ class Agent:
         child = type(self)(self.cwd, Session(path), self.ui.child(), self.approver, model=model, sub=True,
                            effort=os.environ.get("MINI_SUB_EFFORT") or effort,  # MINI_SUB_EFFORT: the user asks for a level
                            client=self.client, cancel=self.cancel)
+        child.local.job_owner = self.local.job_owner  # Delegated work belongs to the same editor thread.
         stop = child.turn(prompt)
         self.cost += child.cost
         self.session.append("usage", cost=round(child.cost, 6), subagent=path.name)

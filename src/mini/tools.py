@@ -99,8 +99,8 @@ def reap(proc, log=None):
     threading.Thread(target=wait, daemon=True).start()
 
 
-RUNNING = []  # commands left running at their timeout; background jobs aren't here, since they're meant to outlive mini
-JOBS = []  # background jobs started in this session; with RUNNING, every bash result says which are still going
+RUNNING = []  # process-wide so exit cleans up commands left running at a timeout across sessions
+JOBS = []  # explicitly detached jobs outlive mini
 EVAL = 'eval "unset MINI_COMMAND;$MINI_COMMAND"'  # expanded before eval runs, so the command and its children don't inherit it
 
 
@@ -137,7 +137,7 @@ def group_running(pgid: int) -> bool:
     return False
 
 
-def run_shell(command: str, cwd, timeout: int, keep=False, cancel=None) -> tuple[int | None, str]:
+def run_shell(command: str, cwd, timeout: int, keep=False, cancel=None, job_owner=None) -> tuple[int | None, str]:
     """Run a shell command and return (exit code, output). The call waits on the shell, not on its output, so a job it
     leaves running with & doesn't hold it. Ctrl-C kills the whole process group (tree, on Windows), and so does the
     timeout, unless keep: then the command runs on until it ends or mini exits, and the code is None. Never keep on
@@ -151,7 +151,7 @@ def run_shell(command: str, cwd, timeout: int, keep=False, cancel=None) -> tuple
         return code, log.read_text(encoding="utf-8", errors="replace")
     except BaseException as e:
         if keep and isinstance(e, subprocess.TimeoutExpired):  # left running, like a background job
-            proc.log = log
+            proc.log, proc.job_owner = log, job_owner
             RUNNING.append(proc)
             reap(proc, log)
             return None, (f"[still running after {timeout}s as pid {proc.pid}, until it ends or mini exits; its output goes "
@@ -171,13 +171,13 @@ def run_shell(command: str, cwd, timeout: int, keep=False, cancel=None) -> tuple
                 log.unlink()
 
 
-def start_job(command: str, cwd) -> str:
+def start_job(command: str, cwd, job_owner=None) -> str:
     """Detached in its own session, so neither the call's timeout nor Ctrl-C kills it; the log says when it ends."""
     if WINDOWS:
         raise ToolError("background isn't supported on Windows: run it without background, or ask the user to start it.")
     # A subshell, so `exit 3` still logs [exit 3].
     proc, log = spawn([BASH or "/bin/sh", "-c", f'({EVAL}); echo "[exit $?]"'], cwd, command=command)
-    proc.log = log
+    proc.log, proc.job_owner = log, job_owner
     JOBS.append(proc)
     reap(proc)
     return (f"Started in the background: pid {proc.pid}, output in {log} (it ends with [exit N] when the job is done). "
@@ -193,7 +193,7 @@ def still_running(earlier) -> str:
         p.listed = p in live
     # Its shell ended, but what it started with & or nohup may run on in its group. Asked once, as it's announced; a
     # live entry's pid is skipped, since an id that was free again may now lead one of mini's own new groups.
-    left = lambda p: p.pid not in {q.pid for q in live} and group_running(p.pid)
+    left = lambda p: not any(q.pid == p.pid and q.returncode is None for q in RUNNING + JOBS) and group_running(p.pid)
     return ("".join(f"\n[ended since the last call: pid {p.pid}, log {p.log}" + (
                 f"; what it started is still running, in process group {p.pid}: stop it with kill -- -{p.pid}"
                 if left(p) else "") + "]" for p in ended)
@@ -337,6 +337,8 @@ class Approver:
 
 
 class LocalTools:
+    job_owner = None  # The terminal shares one job view for the life of its process.
+
     def __init__(self, cwd: str, approver: Approver, cancel=None, changed=None):
         self.cwd = Path(cwd).resolve()
         self.approver = approver
@@ -535,16 +537,17 @@ class LocalTools:
 
     def bash(self, command: str, timeout: int = 120, background: bool = False) -> str:
         secret = any(self._secret(p) for p in self._words(command) or [])  # names a secret file: you decide
-        told = any(command.strip(" \t\n") == f"kill -- -{p.pid}" and p.returncode is None for p in RUNNING)  # its own stop
-        for p in RUNNING if told else []:
+        running = [p for p in RUNNING if p.job_owner == self.job_owner]
+        told = any(command.strip(" \t\n") == f"kill -- -{p.pid}" and p.returncode is None for p in running)  # its own stop
+        for p in running if told else []:
             p.stopping = getattr(p, "stopping", False) or command.strip(" \t\n") == f"kill -- -{p.pid}"  # this one signal
         if not told and not self.approver.ok("bash", command, self._names_private(command), secret):
             raise ToolError("User denied this command." + self.approver.reason)
-        earlier = RUNNING + JOBS
+        earlier = running + [p for p in JOBS if p.job_owner == self.job_owner]
         if background:
-            return start_job(command, self.cwd) + still_running(earlier)
+            return start_job(command, self.cwd, self.job_owner) + still_running(earlier)
         try:
-            code, out = run_shell(command, self.cwd, max(timeout, 1), keep=not WINDOWS, cancel=self.cancel)
+            code, out = run_shell(command, self.cwd, max(timeout, 1), keep=not WINDOWS, cancel=self.cancel, job_owner=self.job_owner)
         except subprocess.TimeoutExpired:  # Windows only (see run_shell)
             raise ToolError(f"Timed out after {timeout}s, so it was stopped.")
         code = 128 - code if code and code < 0 else code  # killed by signal N: 128+N, as bash and the job logs say

@@ -3,6 +3,7 @@ import asyncio
 import contextlib
 import multiprocessing
 import os
+import secrets
 import subprocess
 import threading
 import time
@@ -153,10 +154,13 @@ def result_content(result):
         for b in result if b["type"] in ("text", "image")]
 
 
+TOOL_KINDS = {"read": "read", "write": "edit", "edit": "edit", "bash": "execute",
+              "find": "search", "task": "think", "web_search": "search"}
+
+
 def tool_start(use, cwd):
     name, args = use["name"], use.get("input") or {}
-    kind = {"read": "read", "write": "edit", "edit": "edit", "bash": "execute",
-            "find": "search", "task": "think", "web_search": "search"}.get(name, "other")
+    kind = TOOL_KINDS.get(name, "other")
     detail = args.get("command") or args.get("path") or args.get("name")
     path = args.get("path")
     locations = None
@@ -210,13 +214,13 @@ class EditorUI(Quiet):
         if self.notices:
             self.send(wire.SessionUpdateNotice(severity="info", title=s))
         else:
-            self.say(s)
+            self.text(s + "\n")  # The fallback is live feedback too.
 
     def warn(self, s):
         if self.notices:
             self.send(wire.SessionUpdateNotice(severity="warning", title=s))
         else:
-            self.say(s)
+            self.text(s + "\n")
 
     def tool_call(self, use):
         # Permissions and results must refer to the ID announced before the tool runs.
@@ -245,24 +249,36 @@ class EditorUI(Quiet):
         return Quiet()
 
     def ask(self, kind, detail, reason):
-        if not self.tool:
-            return False
+        tool = self.tool
+        standalone = tool is None
+        content = [text_content(detail + reason)]
+        if standalone:
+            # The goal reviewer can ask after the lead's last tool call has already finished.
+            tool = wire.ToolCallStart(tool_call_id=f"permission-{secrets.token_hex(8)}", title=f"Approval for {kind}",
+                                      kind=TOOL_KINDS.get(kind, "other"), status="pending", content=content)
+            self.send(tool)
         options = [wire.PermissionOption(option_id="allow", name="Allow once", kind="allow_once"),
                    wire.PermissionOption(option_id="reject", name="Reject", kind="reject_once")]
-        target = wire.ToolCallUpdate(tool_call_id=self.tool.tool_call_id, status="pending", kind=self.tool.kind,
-                                     title=f"Allow {kind}?", content=[text_content(detail + reason)],
-                                     locations=self.tool.locations)
+        target = wire.ToolCallUpdate(tool_call_id=tool.tool_call_id, status="pending", kind=tool.kind,
+                                     title=f"Allow {kind}?", content=content, locations=tool.locations)
         future = asyncio.run_coroutine_threadsafe(self.client.request_permission(
             session_id=self.session.id, tool_call=target, options=options), self.loop)
+        allowed, result = False, "Approval declined."
         try:
             outcome = self.cancel.wait_future(future).outcome
             self.cancel.check()
-            return isinstance(outcome, wire.AllowedOutcome) and outcome.option_id == "allow"
+            allowed = isinstance(outcome, wire.AllowedOutcome) and outcome.option_id == "allow"
+            return allowed
         except KeyboardInterrupt:
+            result = "Approval cancelled."
             future.cancel()
             raise
         except Exception:  # e.g. a malformed or unknown outcome
             return False
+        finally:
+            if standalone:
+                self.send(wire.ToolCallProgress(tool_call_id=tool.tool_call_id, status="completed" if allowed else "failed",
+                                                content=[text_content("Allowed once." if allowed else result)]))
 
 
 class EditorApprover(Approver):
@@ -373,6 +389,7 @@ class Editor:
             agent = EditorAgent(cwd, session, ui, EditorApprover(ui, mode, self.args.allow), hub=hub,
                                 skills=find_skills(cwd), model=model, effort=self.args.effort or "high",
                                 client=provider, cancel=cancel)
+            agent.local.job_owner = session.id
             agent.goal_defaults = {k: getattr(self.args, k) for k in ("verify", "max_turns", "budget")}
             agent.approver.attach(agent)
         except RuntimeError as e:
