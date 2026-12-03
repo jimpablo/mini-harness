@@ -1901,7 +1901,7 @@ def test_the_goal_verify_command_is_still_killed_at_its_timeout(ws, monkeypatch)
     agent, _, _ = make(ws, [])
     agent.goal, agent.goal_claim = {"objective": "x", "verify": "echo $$ > shell; sleep 30 & sleep 30"}, "done"
     ok, why = agent.verify()
-    assert not ok and "timed out" in why and kept == [{}]  # no keep: a verdict needs the command to end
+    assert not ok and "timed out" in why and len(kept) == 1 and not kept[0].get("keep")  # a verdict needs the command to end
     assert gone(int((ws / "shell").read_text()))
 
 
