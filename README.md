@@ -66,7 +66,7 @@ The same benchmark on DeepSeek V4.1 Flash 1017 at high effort, with all nine har
 
 Here too most gaps are noise: a harness's score moved by 1 to 9 tasks between its own runs. Cost is each harness's tokens at DeepSeek's off-peak price, thinking included.
 
-Every run behind these charts, plus Terminal-Bench 2.0 (Claude and DeepSeek) and Bug Hunt Bench, is in [`benchmarks/`](benchmarks/).
+Every run behind these charts, plus Terminal-Bench 2.0 (Claude and DeepSeek), is in [`benchmarks/`](benchmarks/). Bug Hunt Bench's harness comparisons, Mini Harness included, live with that benchmark: [phuryn/bug-hunt-bench](https://github.com/phuryn/bug-hunt-bench/tree/main/results/harness-comparisons).
 
 ## Install
 
