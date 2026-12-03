@@ -59,7 +59,8 @@ def to_body(kw, summaries=True) -> dict:
                  **({"effort": kw["output_config"]["effort"]} if "output_config" in kw else {})}
     return {"model": kw["model"], "instructions": system, "input": to_input(kw["messages"]),
             "tools": [to_tool(t) for t in kw.get("tools", [])], "max_output_tokens": kw["max_tokens"],
-            "reasoning": reasoning, "include": ["reasoning.encrypted_content"], "store": False, "stream": True}
+            "reasoning": reasoning, "include": ["reasoning.encrypted_content"], "store": False, "stream": True,
+            **kw.get("extra_body", {})}  # models.json's "body", as the Anthropic SDK sends it
 
 
 def to_message(r, model) -> BetaMessage:

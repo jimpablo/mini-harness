@@ -262,6 +262,14 @@ mini --model meta-llama/llama-3.3-70b-instruct --base-url https://openrouter.ai/
 
 The key variables for providers mini has no family for are only suggestions: set the key under any name and pass that name. The table was checked against each project's docs on 1 December 2026. So far, mini has run OpenRouter in both formats (Gemini 4 Hydrogen and DeepSeek V4.1 Flash passed all five smoke tasks over `chat`, and the top model of each OpenRouter family above finished a two-step task with tools) and Grok over `chat`. The other rows, Ollama's included, come from the docs alone.
 
+**A provider's own request fields** go under `body` in the model's entry in `~/.mini/models.json`, and mini sends them with every request as written. On OpenRouter, one model often runs on several hosts with different prices, cache prices and quantization (Amazon's Ergo 1.0 had 10 endpoints from 8 hosts on 3 December 2026, by OpenRouter's own routing report), and OpenRouter picks one for each request. This entry keeps Ergo on Amazon Bedrock, and fails rather than fall back to another host:
+
+```json
+{"models": {"amazon/ergo-1.0": {"base_url": "https://openrouter.ai/api/v1", "api": "chat", "key": "OPENROUTER_API_KEY",
+                                "prices": "reported",
+                                "body": {"provider": {"order": ["amazon-bedrock"], "allow_fallbacks": false}}}}}
+```
+
 **A local server needs its real context length.** Pass it as `--window`: mini compacts the conversation at three quarters of it and asks for at most a quarter as output, and the 128,000 it assumes otherwise is a guess. Ollama's default context is small: 4,096 tokens, or more on a GPU with more memory (its docs). Start it with `OLLAMA_CONTEXT_LENGTH=64000 ollama serve`, the 64K its docs recommend for agents. The shipped `gemma4`, `gpt-oss` and `qwen3` entries assume that; for any other model, pass `--window 64000`. vLLM calls tools only when started with `--enable-auto-tool-choice --tool-call-parser <parser>`.
 
 **Write down a model you use often** in `~/.mini/models.json` instead of repeating the flags. Flags apply to one run, so resuming a session started with them (`-c`, `-r`) needs them again.
@@ -320,6 +328,7 @@ The last column says what a model from another provider gets when a field is lef
 | `prices_over_100k` | Optional higher rates for prompts over 100K tokens (Haiku 5.5 has them) | |
 | `peak_utc`, `off_peak` | Optional off-peak discount: the weekday UTC hours charged in full, and the share of the price outside them. DeepSeek: 01:00–04:00 and 06:00–10:00 UTC, half price the rest of the time and at weekends. Public holidays are priced as weekdays | |
 | `fallbacks` | Claude only: if the model declines partway, the API continues on another model | |
+| `body` | Fields mini adds to every request for this model, as the provider names them, such as OpenRouter's choice of host (below). Where one names a field mini sets, such as `max_tokens`, the entry's value wins | nothing added |
 
 **When Claude's names change**, edit `main`, `subagent` and `subagent_cheap`. A new Claude model needs one entry with its `prices`; the rest comes from `"claude-*"`.
 
@@ -350,4 +359,4 @@ A full-screen UI, hooks, plugins, a sandbox, checkpoints (use git), forked or pa
 uv run pytest -q
 ```
 
-267 offline tests (263 run on macOS and Linux) cover the agent loop, the Responses and Chat Completions translations, and MCP over stdio. The ACP tests drive mini over subprocess pipes with the real ACP SDK client and scripted replies. They include prompts through the installed launcher against loopback endpoints for Messages and Responses. The tests check streaming, edits, permissions, cancellation, replay after restart, and that ACP sessions preserve the same transcript invariants. `AGENTS.md` has the rules for changing the code.
+270 offline tests (266 run on macOS and Linux) cover the agent loop, the Responses and Chat Completions translations, and MCP over stdio. The ACP tests drive mini over subprocess pipes with the real ACP SDK client and scripted replies. They include prompts through the installed launcher against loopback endpoints for Messages and Responses. The tests check streaming, edits, permissions, cancellation, replay after restart, and that ACP sessions preserve the same transcript invariants. `AGENTS.md` has the rules for changing the code.

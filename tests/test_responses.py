@@ -295,3 +295,10 @@ def test_needs_its_own_key(ws, monkeypatch):
     a = Agent(str(ws), Session.create(str(ws)), QuietUI(), Approver(), model=MODEL)
     assert isinstance(a.client, responses.Client)
     assert a.client.api_key == "sk-openai" and a.client.base_url == "https://api.openai.com/v1"
+
+
+def test_a_models_json_body_is_added_to_the_request(ws, http, monkeypatch):
+    monkeypatch.setitem(loop.MODELS, MODEL, {**loop.MODELS.get(MODEL, {}), "body": {"service_tier": "flex"}})
+    agent, _ = gpt(ws, http, [sse(msg("one"))])
+    agent.turn("hi")
+    assert http["bodies"][0]["service_tier"] == "flex" and http["bodies"][0]["model"] == MODEL

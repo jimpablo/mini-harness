@@ -62,7 +62,8 @@ def to_body(kw) -> dict:
              for t in kw.get("tools", []) if "input_schema" in t]  # no server tools: providers name search differently
     return {"model": kw["model"], "messages": to_messages(system, kw["messages"]), "max_tokens": kw["max_tokens"],
             **({"tools": tools} if tools else {}), "stream": True, "stream_options": {"include_usage": True},
-            **({"reasoning_effort": kw["output_config"]["effort"]} if "output_config" in kw else {})}
+            **({"reasoning_effort": kw["output_config"]["effort"]} if "output_config" in kw else {}),
+            **kw.get("extra_body", {})}  # models.json's "body", as the Anthropic SDK sends it
 
 
 def merge(into: dict, delta: dict) -> dict:
@@ -107,11 +108,13 @@ def to_message(msg, finish, usage, model) -> BetaMessage:
     if blocks:
         blocks[0]["item"] = msg
     stop = STOP.get(finish) or ("refusal" if msg.get("refusal") else "tool_use" if calls else "end_turn")
-    read = (usage.get("prompt_tokens_details") or {}).get("cached_tokens") or usage.get("prompt_cache_hit_tokens") or 0
+    details = usage.get("prompt_tokens_details") or {}
+    read = details.get("cached_tokens") or usage.get("prompt_cache_hit_tokens") or 0
+    wrote = details.get("cache_write_tokens") or 0  # OpenRouter; prompt_tokens counts both, as OpenAI counts reads
     out = usage.get("completion_tokens") or 0  # Google leaves thinking out of it and counts it only in the total
     out += max(0, (usage.get("total_tokens") or 0) - (usage.get("prompt_tokens") or 0) - out)
-    u = {"input_tokens": (usage.get("prompt_tokens") or 0) - read, "output_tokens": out,
-         "cache_read_input_tokens": read, "cache_creation_input_tokens": 0, "server_tool_use": {"web_search_requests": 0},
+    u = {"input_tokens": (usage.get("prompt_tokens") or 0) - read - wrote, "output_tokens": out,
+         "cache_read_input_tokens": read, "cache_creation_input_tokens": wrote, "server_tool_use": {"web_search_requests": 0},
          "cost": usage.get("cost")}  # what the reply was billed, where the provider says (OpenRouter)
     return BetaMessage.construct(id="", type="message", role="assistant", model=model, content=blocks,
                                  stop_reason=stop, stop_sequence=None, usage=u)

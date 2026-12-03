@@ -2527,3 +2527,16 @@ def test_the_command_line_describes_a_model(ws, monkeypatch, capsys):
         monkeypatch.setattr(sys, "argv", ["mini", "--prices", bad, "-p", "hi"])
         with pytest.raises(SystemExit, match="--prices takes"):
             cli.main()
+
+
+def test_a_models_json_body_goes_with_every_request(ws, monkeypatch):
+    extra = {"metadata": {"user_id": "u-1"}}  # a field the API takes that mini doesn't set
+    monkeypatch.setitem(loop.MODELS, loop.MAIN_MODEL, {**loop.MODELS.get(loop.MAIN_MODEL, {}), "body": extra})
+    block = {"type": "compaction", "content": "S", "signature": "c"}
+    agent, client, _ = make(ws, [reply(text("one")), reply(block, stop="compaction")])
+    agent.turn("hello")
+    assert agent.compact()
+    assert client.requests[0]["extra_body"] == extra and client.beta.messages.creates[0]["extra_body"] == extra
+    plain, client, _ = make(ws, [reply(text("one"))], model="claude-sonnet-5-5")
+    plain.turn("hello")
+    assert "extra_body" not in client.requests[0]  # no "body": the request is as before

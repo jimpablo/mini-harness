@@ -29,7 +29,7 @@ from .tools import CONTROL, SCHEMAS, WEB_SEARCH, LocalTools, ToolError, approval
 # the command line can add one more (cli.py). A "<prefix>*" entry holds a family's defaults: "claude-*" for any Claude
 # model, "gpt-*" for any OpenAI model, and so on. An entry with a "base_url" is another provider's endpoint, in
 # Anthropic's format, or with "api" "responses" or "chat" OpenAI's (responses.py, chat.py): no server-side compaction
-# or fallbacks there, so mini summarizes on its own.
+# or fallbacks there, so mini summarizes on its own. An entry's "body" adds request fields (Agent.extra).
 CONFIG = json.loads(Path(__file__).with_name("models.json").read_text(encoding="utf-8"))
 if (HOME / "models.json").exists():
     mine = json.loads((HOME / "models.json").read_text(encoding="utf-8"))
@@ -285,13 +285,18 @@ class Agent:
                   system=[{"type": "text", "text": self.system}], tools=self.tools, messages=self.messages + list(paused),
                   cache_control={"type": "ephemeral"}, thinking={"type": "adaptive", "display": "summarized",
                                                                  "block_binding": {"prefix_mismatch_behavior": "drop_block"}},
-                  betas=list(BETAS), **({"output_config": {"effort": self.effort}} if self.effort else {}))
+                  betas=list(BETAS), **({"output_config": {"effort": self.effort}} if self.effort else {}), **self.extra())
         if self.other:  # thinking is on by default there; no thinking binding, betas or fallbacks
             del kw["thinking"], kw["betas"]
         elif self.cfg.get("fallbacks"):  # refusals fall back to another model server-side
             kw["fallbacks"] = "default"
             kw["betas"].append(FALLBACK_BETA)
         return kw
+
+    def extra(self) -> dict:
+        """The model's "body" from models.json: request fields mini doesn't know, sent as written, such as
+        OpenRouter's choice of host. Where they name a field mini sets, they win."""
+        return {"extra_body": self.cfg["body"]} if self.cfg.get("body") else {}
 
     def call(self, paused=()):
         return self.stream_reply(self.client, self.ui, self.request_args(paused))
@@ -560,7 +565,7 @@ class Agent:
         resp = self.client.beta.messages.create(
             model=self.model, max_tokens=16000, system=[{"type": "text", "text": self.system}], tools=self.tools,
             messages=self.messages, compaction={"type": "summarize"}, cache_control={"type": "ephemeral"},
-            betas=list(BETAS))
+            betas=list(BETAS), **self.extra())
         self.track(resp)
         if resp.stop_reason != "compaction":
             self.ui.warn(f"no summary came back ({resp.stop_reason}); keeping the full history")
@@ -575,7 +580,7 @@ class Agent:
         else:
             msgs = self.messages + [{"role": "user", "content": [ask]}]
         resp = self.client.beta.messages.create(model=self.model, max_tokens=16000, system=self.system,
-                                                tools=self.tools, messages=msgs)
+                                                tools=self.tools, messages=msgs, **self.extra())
         self.track(resp)
         if resp.stop_reason != "end_turn":  # a tool call or a cut-off reply: its text is no summary
             self.ui.warn(f"no summary came back ({resp.stop_reason}); keeping the full history")

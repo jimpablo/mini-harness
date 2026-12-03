@@ -154,3 +154,17 @@ def test_a_cut_off_reply_and_an_empty_one(ws, http, monkeypatch):
                                            chunks({"role": "assistant"})])
     assert agent.turn("hi") == "end_turn" and agent.final_text() == "rest"  # asked to go on after the cut
     assert agent.turn("again") == "end_turn" and agent.messages[-1]["content"][0]["text"].startswith("(")
+
+
+def test_a_models_json_body_goes_with_every_request_and_cache_writes_are_priced(ws, http, monkeypatch):
+    pin = {"order": ["amazon-bedrock"], "allow_fallbacks": False}  # OpenRouter: one host, no fallback to another
+    cfg = {**LOCAL, "body": {"provider": pin, "max_tokens": 512},  # a field mini sets too: the entry's wins
+           "prices": {"input": 1, "output": 4, "cache_read": 0.1, "cache_write": 1.25}}
+    usage = {"prompt_tokens": 15_058, "completion_tokens": 20,  # as OpenRouter reported it from Bedrock, 2026-12-03
+             "prompt_tokens_details": {"cached_tokens": 0, "cache_write_tokens": 15_054}}
+    agent, _ = run(ws, http, monkeypatch, [chunks({"content": "one"}, usage=usage), chunks({"content": "SUMMARY: one"})],
+                   cfg=cfg)
+    agent.turn("hi")
+    assert agent.cost == pytest.approx((4 * 1 + 15_054 * 1.25 + 20 * 4) / 1e6) and agent.last_context == 15_078
+    assert agent.summarize()
+    assert [(b["provider"], b["max_tokens"]) for b in http["bodies"]] == [(pin, 512)] * 2
