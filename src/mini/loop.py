@@ -417,7 +417,9 @@ class Agent:
                 self.ui.warn("interrupted")
                 return "interrupted"
             except Exception as e:  # the transcript must stay valid whatever failed
-                self.placeholder(f"request failed: {type(e).__name__}")
+                code = getattr(e, "status_code", None) or next(iter(re.findall(r"^HTTP (\d{3}) ", str(e))), None)
+                # the status tells a billing stop from a bug; never the body, which may echo a key (ACP review R3.1)
+                self.placeholder(f"request failed: {type(e).__name__}" + (f", HTTP {code}" if code else ""))
                 self.ui.warn(f"request failed: {e}")
                 return "error"
             blocks = clean([b.to_dict(exclude_none=True) for b in resp.content])
@@ -489,16 +491,18 @@ class Agent:
                 except Exception as e:
                     out, err = f"{type(e).__name__}: {e}", True
             self.ui.tool_result(out, err)
-            r = {"type": "tool_result", "tool_use_id": u["id"], "content": truncate(out) if isinstance(out, str) else out}
+            r = {"type": "tool_result", "tool_use_id": u["id"],
+                 "content": truncate(out, u["name"] == "bash") if isinstance(out, str) else out}
             results.append({**r, "is_error": True} if err else r)
         return results, interrupted
 
     def dispatch(self, name, args):
         if name in ("read", "write", "edit", "bash", "find"):
+            args = {k: v for k, v in args.items() if k != "description"}  # Claude Code's habit: a label, never an input
             try:
                 return getattr(self.local, name)(**args)
             except TypeError as e:
-                raise ToolError(f"Bad arguments: {e}")
+                raise ToolError(f"Bad arguments: {e}. {name} takes {', '.join(SCHEMAS[name]['input_schema']['properties'])}.")
         if name == "task":
             return self.run_subagent(args["prompt"], args.get("model"))
         if name == "ask_user":
@@ -566,6 +570,8 @@ class Agent:
         self.session.append("compact", messages=new)
         self.last_context, self.compact_failed_at, self.local.held = 0, 0, 0  # the summary holds no images
         self.ui.note("compacted")
+        if (files := self.local.touched()):
+            self.pending_system.append(files)
         if self.goal and self.goal["status"] == "active":
             self.pending_system.append(self.goal_rules())
         return True

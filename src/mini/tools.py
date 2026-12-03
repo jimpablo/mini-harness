@@ -5,6 +5,7 @@ A tool is a JSON schema the model sees and a Python function the harness runs.
 """
 import atexit
 import base64
+import bisect
 import contextlib
 import difflib
 import fnmatch
@@ -156,7 +157,7 @@ def run_shell(command: str, cwd, timeout: int, keep=False, cancel=None, job_owne
             reap(proc, log)
             return None, (f"[still running after {timeout}s as pid {proc.pid}, until it ends or mini exits; its output goes "
                           f"on in {log}, which ends with [exit N] when it's done. Stop it with kill -- -{proc.pid}]\n"
-                          + log.read_text(encoding="utf-8", errors="replace").strip())  # note first: the screen shows line one
+                          + log.read_text(encoding="utf-8", errors="replace").lstrip("\r\n").rstrip())  # note first: the screen shows line one
         stop(proc)
         proc.wait()
         for _ in range(60 if WINDOWS else 0):  # Windows can't delete the log until the killed children let go of it
@@ -242,9 +243,29 @@ def png_damage(data: bytes) -> str | None:
     return "it ends before its IEND chunk"
 
 
-def truncate(text: str) -> str:
-    h = MAX_OUT // 2
-    return text if len(text) <= MAX_OUT else f"{text[:h]}\n\n[... {len(text) - MAX_OUT} characters cut ...]\n\n{text[-h:]}"
+def truncate(text: str, command=False) -> str:
+    h, tip = MAX_OUT // 2, "; to see them, send the command's output to a file and read that" if command else ""
+    return text if len(text) <= MAX_OUT else f"{text[:h]}\n\n[... {len(text) - MAX_OUT} characters cut{tip} ...]\n\n{text[-h:]}"
+
+
+def eol_edit(text: str, old: str, new: str, replace_all: bool) -> tuple[str | None, int]:
+    """Match as if every line ended in \\n: models write \\n, and a file may use \\r\\n or mix both. New text takes the
+    ending of the line each match starts on. Returns the edited text (None unless the count suits the call) and the count."""
+    norm, old = text.replace("\r\n", "\n"), old.replace("\r\n", "\n")
+    n = norm.count(old)
+    if not n or (n > 1 and not replace_all):
+        return None, n
+    crlf = [m.start() - k for k, m in enumerate(re.finditer("\r\n", text))]  # where each \r\n's \n sits in norm
+
+    def at(i):  # a place in norm, in text
+        return i + bisect.bisect_left(crlf, i)
+    out, last, i = [], 0, norm.find(old)
+    while i != -1:
+        end = text.find("\n", at(i))
+        out += [text[last:at(i)], new.replace("\r\n", "\n").replace("\n", "\r\n" if end > 0 and text[end - 1] == "\r" else "\n")]
+        last = at(i + len(old))
+        i = norm.find(old, i + len(old)) if replace_all else -1
+    return "".join(out) + text[last:], n
 
 
 def loose_edit(text: str, old: str, new: str) -> tuple[str | None, int]:
@@ -319,8 +340,8 @@ class Approver:
             if verdict != "ask":
                 return verdict == "allow"
         if not self.interactive:
-            self.reason += (" Nobody can approve it in this run, so it was denied: try a smaller step, stay inside "
-                            "the project, or ask the user to rerun with --allow.")
+            self.reason += (" Nobody can approve it in this run, so it was denied. Don't get the same effect another way; "
+                            "if the task needs it, say so in your final answer (the user can rerun with --allow).")
             return False
         return self.ask(kind, detail)
 
@@ -344,6 +365,7 @@ class LocalTools:
         self.approver = approver
         self.cancel, self.changed = cancel, changed  # Stop a search cooperatively and show exact committed diffs.
         self.seen: dict[Path, float] = {}  # path -> mtime when the model last read or wrote it
+        self.made, self.wrote = set(), set()  # files write created (removing or moving them needs no approval); files changed
         self.jobs = (session.HOME / "jobs").resolve()  # background job logs: start_job writes them
         self.held = 0  # base64 bytes of images in the transcript; the Agent resets it on resume and compaction
 
@@ -402,6 +424,30 @@ class LocalTools:
         paths = self._words(command)
         return paths is None or bool(re.search(r"[*?\[]", command)) or any(self._private(p) for p in paths)
 
+    def _own(self, command: str) -> bool:
+        """rm or mv of files this session created with write: cleaning up its own scratch files waits on nobody.
+        Plain words only (no shell syntax, globs or flags but -f); mv lands in the project, over nothing but its own."""
+        try:
+            words = [] if Approver.SHELL & set(command) or re.search(r"[*?\[~]", command) else shlex.split(command)
+        except ValueError:
+            return False
+        if words[:1] not in (["rm"], ["mv"]) or any(w.startswith("-") and w != "-f" for w in words[1:]):
+            return False
+        paths = [self._path(w) for w in words[1:] if w != "-f"]
+        if words[0] == "rm":
+            return bool(paths) and all(p in self.made for p in paths)
+        if len(paths) != 2 or paths[0] not in self.made:
+            return False
+        to = paths[1] / paths[0].name if paths[1].is_dir() else paths[1]
+        return self._inside(to) and (not to.exists() or to in self.made)
+
+    def touched(self) -> str:
+        """Exact paths read and changed so far, for after a compaction: a summary shortens names, and a guess fails."""
+        names = {p: (os.path.relpath(p, self.cwd) if self.cwd in p.parents else str(p)).replace(os.sep, "/") for p in self.seen}
+        lists = (("changed with write or edit", [n for p, n in names.items() if p in self.wrote]),
+                 ("read and didn't change", [n for p, n in names.items() if p not in self.wrote]))
+        return "\n".join(f"Files you {how} before the summary: {', '.join(n)}." for how, n in lists if n)
+
     def _ask(self, path: Path) -> bool:
         """Writes need approval outside the project, into protected files, or over an executable."""
         runs = path.suffix.casefold() in WIN_RUNS if WINDOWS else os.access(path, os.X_OK)  # Windows: every file is X_OK
@@ -414,6 +460,9 @@ class LocalTools:
                             + self.approver.reason)
         if p.is_dir():
             return "\n".join(sorted(x.name + ("/" if x.is_dir() else "") for x in p.iterdir()))
+        if not p.exists():
+            near = difflib.get_close_matches(p.name, os.listdir(p.parent), n=3) if p.parent.is_dir() else []
+            raise ToolError("No such file." + (f" Similar names in that folder: {', '.join(near)}." if near else ""))
         if not p.is_file():
             raise ToolError("Not a regular file.")
         if p.stat().st_size > 5_000_000:
@@ -446,13 +495,15 @@ class LocalTools:
                 break
             shown.append(numbered)
             size += len(numbered) + 1
-        end = start + len(shown) - 1
-        more = f"\n[lines {start}-{end} of {len(lines)}; continue with offset={end + 1}]" if end < len(lines) else ""
+        end, want = start + len(shown) - 1, min(start + max(limit, 1) - 1, len(lines))
+        full = f"; the page is full, so lines {end + 1}-{want} you asked for aren't shown" if end < want else ""
+        more = f"\n[lines {start}-{end} of {len(lines)}{full}; continue with offset={end + 1}]" if end < len(lines) else ""
         return "\n".join(shown) + more
 
     def _write_text(self, path, old, new):
         path.write_text(new, newline="", encoding="utf-8")
         self.seen[path] = path.stat().st_mtime
+        self.wrote.add(path)
         if self.changed:
             self.changed(path, old, new)
 
@@ -470,6 +521,8 @@ class LocalTools:
                 if "\r\n" in old_text:  # keep a Windows file's line endings
                     content = content.replace("\r\n", "\n").replace("\n", "\r\n")
         self._write_text(p, old_text, content)
+        if old_text is None:
+            self.made.add(p)
         return f"Wrote {len(content.splitlines())} lines to {p}"
 
     def edit(self, path: str, old: str, new: str, replace_all: bool = False) -> str:
@@ -487,10 +540,10 @@ class LocalTools:
             raise ToolError("`old` must not be empty.")
         with p.open(newline="", encoding="utf-8") as f:  # keep the file's own line endings
             text = f.read()
-        if old not in text and "\r\n" in text:  # the model writes \n; the file uses \r\n
-            old = old.replace("\r\n", "\n").replace("\n", "\r\n")
-            new = new.replace("\r\n", "\n").replace("\n", "\r\n")
-        n = text.count(old)
+        if "\r\n" in text or "\r\n" in old:  # the file's endings aren't the model's, or are mixed
+            done, n = eol_edit(text, old, new, replace_all)
+        else:
+            done, n = None, text.count(old)
         if n == 0:
             done, hits = loose_edit(text, old, new)
             if done is not None:
@@ -500,7 +553,8 @@ class LocalTools:
                             "`old` not found. It must match the file exactly, including whitespace." + closest(text, old))
         if n > 1 and not replace_all:
             raise ToolError(f"`old` appears {n} times. Add context to make it unique, or set replace_all.")
-        done = text.replace(old, new) if replace_all else text.replace(old, new, 1)
+        if done is None:
+            done = text.replace(old, new) if replace_all else text.replace(old, new, 1)
         self._write_text(p, text, done)
         return f"Edited {p} ({n if replace_all else 1} replaced)"
 
@@ -541,7 +595,7 @@ class LocalTools:
         told = any(command.strip(" \t\n") == f"kill -- -{p.pid}" and p.returncode is None for p in running)  # its own stop
         for p in running if told else []:
             p.stopping = getattr(p, "stopping", False) or command.strip(" \t\n") == f"kill -- -{p.pid}"  # this one signal
-        if not told and not self.approver.ok("bash", command, self._names_private(command), secret):
+        if not told and not self._own(command) and not self.approver.ok("bash", command, self._names_private(command), secret):
             raise ToolError("User denied this command." + self.approver.reason)
         earlier = running + [p for p in JOBS if p.job_owner == self.job_owner]
         if background:
@@ -551,7 +605,8 @@ class LocalTools:
         except subprocess.TimeoutExpired:  # Windows only (see run_shell)
             raise ToolError(f"Timed out after {timeout}s, so it was stopped.")
         code = 128 - code if code and code < 0 else code  # killed by signal N: 128+N, as bash and the job logs say
-        return (f"{out.strip()}\n[exit {code}]" if code else (out.strip() or "[no output]")) + still_running(earlier)
+        out = out.lstrip("\r\n").rstrip()  # not strip(): the first line's indentation is output too
+        return (f"{out}\n[exit {code}]" if code else (out or "[no output]")) + still_running(earlier)
 
 
 def schema(props: dict, required: list) -> dict:
@@ -572,15 +627,15 @@ SCHEMAS = {
                   "offset": {"type": "integer", "description": "First line to show, 1-based (default 1)"},
                   "limit": {"type": "integer", "description": "Lines to show (default 2000)"}}, ["path"])},
     "write": {
-        "description": "Create a file, or replace a whole file. To overwrite an existing file, read it first; for "
-                       "small changes use edit. Writing outside the working directory, into dot-folders, or to "
-                       "files that run later (Makefile, conftest.py, mcp.json, executables) goes through approval.",
+        "description": "Create a file, or replace a whole file. To overwrite an existing file, read it first with the "
+                       "read tool; for small changes use edit. Writing outside the working directory, into dot-folders, "
+                       "or to files that run later (Makefile, conftest.py, mcp.json, executables) goes through approval.",
         **schema({"path": {"type": "string"}, "content": {"type": "string"}}, ["path", "content"])},
     "edit": {
-        "description": "Replace exact text in a file you have read since it last changed. `old` must match the file "
-                       "character for character, including indentation, and must not include the line-number "
-                       "prefixes that read shows. It must occur once, unless replace_all is true; add surrounding "
-                       "lines to make it unique.",
+        "description": "Replace exact text in a file you have read with the read tool (bash output doesn't count) since "
+                       "it last changed. `old` must match the file character for character, including indentation, "
+                       "and must not include the line-number prefixes that read shows. It must occur once, unless "
+                       "replace_all is true; add surrounding lines to make it unique.",
         **schema({"path": {"type": "string"}, "old": {"type": "string"}, "new": {"type": "string"},
                   "replace_all": {"type": "boolean", "description": "Replace every occurrence (default false)"}},
                  ["path", "old", "new"])},
@@ -595,7 +650,8 @@ SCHEMAS = {
                        "command starts detached, writes to a log file, and the call returns at once with the pid and "
                        "the log's path. Output piped into tail, grep or less appears only when the command ends, so "
                        "to watch a long one, send its output to a file and read that. Commands other than plain reads "
-                       "(ls, cat or head of project files, read-only git; no pipes or redirects) go through approval.",
+                       "(ls, cat or head of project files, read-only git; no pipes or redirects) and rm or mv of files "
+                       "you created with write go through approval.",
         **schema({"command": {"type": "string"},
                   "timeout": {"type": "integer", "description": "Seconds before " + (
                       "it is killed" if WINDOWS else "it goes on in the background") + " (default 120)"},
@@ -615,8 +671,8 @@ SCHEMAS = {
 
 # Who approves, said once in the system prompt (and again in a note when it changes): a model told that it may be
 # denied believes it, even when everything is approved.
-GATED = ("bash commands other than plain reads, reads and searches outside the working directory or of files that may "
-         "hold secrets, writes outside it or to files that run later, and MCP calls")
+GATED = ("bash commands other than plain reads and rm or mv of files the model created, reads and searches outside the "
+         "working directory or of files that may hold secrets, writes outside it or to files that run later, and MCP calls")
 
 
 def approval(ap: Approver) -> str:

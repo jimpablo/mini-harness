@@ -185,7 +185,7 @@ def test_busy_server_is_retried_and_a_bad_request_is_not(ws, http):
     http["script"] = [bad]
     assert agent.turn("again") == "error"
     assert "HTTP 400" in ui.warnings[-1] and "nope" in ui.warnings[-1] and len(http["bodies"]) == 3
-    assert agent.messages[-1] == {"role": "assistant", "content": [{"type": "text", "text": "(request failed: RuntimeError)"}]}
+    assert agent.messages[-1] == {"role": "assistant", "content": [{"type": "text", "text": "(request failed: RuntimeError, HTTP 400)"}]}
 
 
 def test_broken_or_unfinished_stream_is_retried_without_a_trace(ws, http):

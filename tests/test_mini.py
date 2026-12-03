@@ -824,6 +824,7 @@ def test_editing_a_plain_project_file_never_asks(ws):
     assert (ws / "app.js").read_text() == "const a = 2;\n"
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows has no /dev/zero")
 def test_read_refuses_huge_and_special_files(ws):
     tools = LocalTools(str(ws), Approver(auto=True))
     with pytest.raises(ToolError, match="regular file"):
@@ -858,6 +859,102 @@ def test_crlf_edge_cases(ws):
     tools.read("w.txt")
     tools.write("w.txt", "one\ntwo\n")
     assert g.read_bytes() == b"one\r\ntwo\r\n"
+
+
+# --- what the agents inside 15 Bug Hunt Bench sessions on mini 1.2.1 ran into (Editor's interview report, 2026-12-03) --
+
+def test_a_description_argument_is_ignored_and_a_wrong_one_names_the_real_ones(ws):
+    # Models trained on Claude Code add `description` to bash: 181 rejected calls in 6 of 7 Ergo sessions.
+    (ws / "a.txt").write_text("x\n")
+    calls = [tool("bash", {"command": "echo hi", "description": "Say hi"}),
+             tool("edit", {"file_path": "a.txt", "old": "x", "new": "y"}),
+             tool("bash", {"command": "printf '%040000d' 0"})]
+    agent, client, _ = make(ws, [reply(*calls, stop="tool_use"), reply(text("done"))])
+    agent.turn("go")
+    assert_append_only(client.requests)
+    said, wrong, long = client.requests[1]["messages"][2]["content"]
+    assert said["content"] == "hi" and "is_error" not in said
+    assert wrong["is_error"] and "'file_path'" in wrong["content"] and wrong["content"].endswith("edit takes path, old, new, replace_all.")
+    assert "characters cut; to see them, send the command's output to a file and read that ...]" in long["content"]
+    assert (ws / "a.txt").read_text() == "x\n"
+
+
+def test_headless_rm_and_mv_of_its_own_files_need_no_approval(ws):
+    # The judge refused 38 removals of the agent's own temp files; one session spent 57 turns on one of them.
+    tools = LocalTools(str(ws), Approver(interactive=False))  # nobody to approve anything else
+    tools.write("tmp-check.test.ts", "x")
+    tools.write("scratch/b.txt", "y")
+    (ws / "theirs.txt").write_text("keep")
+    for command in ("rm theirs.txt", "rm -f tmp-check.test.ts theirs.txt", "mv tmp-check.test.ts theirs.txt",
+                    "rm tmp-*.ts", "rm -r scratch", "mv tmp-check.test.ts .github/x.ts", "rm tmp-check.test.ts; rm theirs.txt"):
+        with pytest.raises(ToolError, match="denied. Don't get the same effect another way"):
+            tools.bash(command)
+    tools.bash("mv scratch/b.txt b.test.ts")
+    tools.bash("rm -f tmp-check.test.ts")
+    assert sorted(x.name for x in ws.iterdir()) == ["b.test.ts", "scratch", "theirs.txt"]
+
+
+def test_edit_matches_mid_line_in_a_file_that_mixes_line_endings(ws):
+    # Bug Hunt Bench's repo 2 mixes \r\n and \n, and Ergo starts `old` mid-line: 22 misses on mini 1.2.1.
+    f = ws / "m.ts"
+    f.write_bytes(b"function a() {\r\n    if (x) {\n        return 1;\r\n    }\r\n}\n")
+    tools = LocalTools(str(ws), Approver(auto=True))
+    tools.read("m.ts")
+    assert tools.edit("m.ts", "if (x) {\n        return 1;\n    }", "if (y) {\n        return 2;\n    }") == f"Edited {f.resolve()} (1 replaced)"
+    assert f.read_bytes() == b"function a() {\r\n    if (y) {\n        return 2;\n    }\r\n}\n"  # new lines: the first line's ending
+    f.write_bytes(b"x\r\ny\nx\r\ny\n")
+    tools.read("m.ts")
+    with pytest.raises(ToolError, match="appears 2 times"):
+        tools.edit("m.ts", "x\ny", "Z")
+    assert tools.edit("m.ts", "x\ny", "Z", replace_all=True).endswith("(2 replaced)")
+    assert f.read_bytes() == b"Z\nZ\n"
+    f.write_bytes(b"a\r\nb\r\n")
+    tools.read("m.ts")
+    tools.edit("m.ts", "a", "a\nA")  # an exact match, too: new lines take the file's ending, not the model's
+    assert f.read_bytes() == b"a\r\nA\r\nb\r\n"
+
+
+def test_small_tool_messages_say_what_happened(ws):
+    tools = LocalTools(str(ws), Approver(auto=True))
+    (ws / "vimeo-player.ts").write_text("x")
+    with pytest.raises(ToolError, match="No such file. Similar names in that folder: vimeo-player.ts."):
+        tools.read("vimeo-players.ts")  # a name a compaction summary shortened, then guessed: not "Not a regular file."
+    assert tools.bash("printf '\\n    indented\\nnext\\n\\n'") == "    indented\nnext"  # a byte check's first line
+    (ws / "big.py").write_text("\n".join(f"x_{i} = '{'a' * 70}'" for i in range(600)) + "\n")
+    first = tools.read("big.py")
+    assert re.search(r"\[lines 1-(\d+) of 600; the page is full, so lines \d+-600 you asked for aren't shown; continue with offset=\d+\]$", first)
+    assert tools.read("big.py", limit=10).endswith("\n[lines 1-10 of 600; continue with offset=11]")
+    assert "doesn't count" in loop.SCHEMAS["edit"]["description"]
+
+
+def test_after_a_compaction_a_note_lists_the_exact_files_read_and_changed(ws, monkeypatch):
+    # Neon's summaries shortened names ("vimeo-* (5 files)"), and it then read six that don't exist.
+    monkeypatch.setattr("mini.loop.COMPACT_AT", 500)
+    (ws / "src").mkdir()
+    (ws / "src" / "vimeo-player.ts").write_text("x\n")
+    block = {"type": "compaction", "content": "S", "signature": "c"}
+    calls = [tool("read", {"path": "src/vimeo-player.ts"}), tool("write", {"path": "notes.md", "content": "n"})]
+    agent, client, _ = make(ws, [reply(*calls, stop="tool_use", u=usage(inp=900)), reply(block, stop="compaction"),
+                                 reply(text("done"))])
+    agent.turn("go")
+    sent = json.dumps(client.requests[-1]["messages"])
+    assert "Files you changed with write or edit before the summary: notes.md." in sent
+    assert "Files you read and didn't change before the summary: src/vimeo-player.ts." in sent
+    _, loaded, _, _, _ = Session(agent.session.path).load()
+    assert loaded == agent.messages
+
+
+def test_a_failed_request_keeps_its_status_in_the_session_file_but_never_its_body(ws):
+    # An HTTP 402 (prepaid credit used up) showed only as "RuntimeError"; a body may echo a key (ACP review R3.1).
+    body = '{"error": "Insufficient credits", "key": "sk-or-v1-secret"}'
+    agent, _, ui = make(ws, [RuntimeError(f"HTTP 402 from https://openrouter.ai/api/v1: {body}")])
+    assert agent.turn("go") == "error"
+    _, loaded, _, _, _ = Session(agent.session.path).load()
+    assert loaded == agent.messages and loaded[-1]["content"][0]["text"] == "(request failed: RuntimeError, HTTP 402)"
+    assert "sk-or-v1-secret" not in agent.session.path.read_text(encoding="utf-8") and "sk-or-v1-secret" in ui.warnings[-1]
+    import anthropic
+    agent, _, _ = make(ws, [api_error(anthropic.APIStatusError, 402, "billing_error")])  # the Anthropic SDK's errors carry it
+    assert agent.turn("go") == "error" and agent.messages[-1]["content"][0]["text"] == "(request failed: APIStatusError, HTTP 402)"
 
 
 def test_negative_timeout_is_clamped(ws):
