@@ -22,7 +22,7 @@ mini is a minimal agent harness for any model that speaks Anthropic's Messages A
 | `src/mini/responses.py` | OpenAI's Responses API behind the Anthropic client's interface: requests, streamed replies, usage, retries |
 | `src/mini/chat.py` | Chat Completions behind the same interface, reusing `responses.py`'s client: messages, merged stream deltas, usage |
 | `src/mini/acp.py` | ACP v1 over stdio, editor sessions and updates, permission requests, cancellation |
-| `src/mini/models.json` | default models; provider families (`claude-*`, `gpt-*`, `grok-*`, `deepseek-*`; OpenRouter's by vendor, such as `z-ai/*`; local Ollama names, such as `qwen3*`) and models with their prices, windows and compaction thresholds |
+| `src/mini/models.json` | default models; provider families (`claude-*`, `gpt-*`, `grok-*`, `deepseek-*`; OpenRouter's by vendor, such as `z-ai/*`; local Ollama names, such as `qwen3*`) and models with their prices, windows, compaction thresholds and any request fields of the provider's own (`body`) |
 | `src/mini/ext.py` | skill discovery and the MCP stdio hub |
 | `src/mini/cli.py` | REPL, slash commands, headless mode |
 | `tests/` | offline tests with scripted model replies, a real MCP stdio server, and an ACP SDK client over process pipes |
