@@ -187,7 +187,7 @@ Ctrl-C stops the current turn and keeps the session valid.
 }}
 ```
 
-At session startup, mini checks the project's `mcp.json` first, then `.mcp.json`. The terminal REPL shows each server's name, its command with arguments and the names of any environment variables it sets before asking for approval. Approvals cover the exact file bytes for that project. An edit prompts again. To clear approvals, remove the saved files under `~/.mini/mcp-trust/` (or `$MINI_HOME/mcp-trust/` if set).
+At session startup, mini checks the project's `mcp.json` first, then `.mcp.json`. The terminal REPL shows each server's name, its command with arguments and the names of any environment variables it sets before asking for approval. It asks only when its input is a terminal; piped input is treated like a headless run. Approvals cover the exact file bytes for that project. An edit prompts again. An approval covers the file, not the code its commands run: if a pull changes a server's own script but not the file, the approval still applies. To clear approvals, remove the saved files under `~/.mini/mcp-trust/` (or `$MINI_HOME/mcp-trust/` if set).
 
 Headless runs and ACP skip project servers that lack approval and explain how to approve them. Run mini interactively in the project once, or start with `--permissions yes` to allow that run without saving an approval. When a project file is absent or declined, mini falls back to the personal `~/.mini/mcp.json`, which starts without asking.
 
@@ -349,4 +349,4 @@ A full-screen UI, hooks, plugins, a sandbox, checkpoints (use git), forked or pa
 uv run pytest -q
 ```
 
-265 offline tests (261 run on macOS and Linux) cover the agent loop, the Responses and Chat Completions translations, and MCP over stdio. The ACP tests drive mini over subprocess pipes with the real ACP SDK client and scripted replies. They include prompts through the installed launcher against loopback endpoints for Messages and Responses. The tests check streaming, edits, permissions, cancellation, replay after restart, and that ACP sessions preserve the same transcript invariants. `AGENTS.md` has the rules for changing the code.
+267 offline tests (263 run on macOS and Linux) cover the agent loop, the Responses and Chat Completions translations, and MCP over stdio. The ACP tests drive mini over subprocess pipes with the real ACP SDK client and scripted replies. They include prompts through the installed launcher against loopback endpoints for Messages and Responses. The tests check streaming, edits, permissions, cancellation, replay after restart, and that ACP sessions preserve the same transcript invariants. `AGENTS.md` has the rules for changing the code.

@@ -13,11 +13,13 @@ from test_acp import editor
 
 HERE = Path(__file__).parent
 CLI = """
-import sys
+import os, sys
 from mini import cli
 from fake import FakeClient, reply, text, tool
 
 agent = cli.Agent
+if os.environ.get("TEST_TTY"):  # the approval prompt only asks on a terminal
+    sys.stdin.isatty = lambda: True
 replies = [reply(text("Offline reply."))]
 if "--goal" in sys.argv:
     replies = [reply(tool("goal_done", {"evidence": "checked"}, "done"), stop="tool_use"),
@@ -37,12 +39,12 @@ def config(path, name, marker, env=None):
     path.write_text(json.dumps({"mcpServers": {name: spec}}, indent=2), encoding="utf-8", newline="\n")
 
 
-def cli_run(root, *args, typed="", home=None, cwd=None):
+def cli_run(root, *args, typed="", home=None, cwd=None, tty=True):
     profile = root / "profile"
     home = home or profile / ".mini"
     env = {**default_environment(), "MINI_HOME": str(home), "HOME": str(profile), "USERPROFILE": str(profile),
            "PYTHONPATH": str(HERE), "PYTHONUTF8": "1", "MINI_MODEL": "claude-opus-5-5",
-           "MINI_NO_WEB": "1", "MINI_COMPACT_AT": "200000"}
+           "MINI_NO_WEB": "1", "MINI_COMPACT_AT": "200000", **({"TEST_TTY": "1"} if tty else {})}
     return subprocess.run([sys.executable, "-c", CLI, "--permissions", "ask", *args], cwd=cwd or root,
                           env=env, input=typed, capture_output=True, encoding="utf-8", timeout=20, check=True)
 
@@ -78,8 +80,34 @@ def test_repl_declines_project_mcp_and_loads_personal_fallback(tmp_path):
 
     assert (launch_count(project), launch_count(personal)) == (0, 1)
     assert "project" in run.stderr and "echo_server.py" in run.stderr
-    assert "with env NODE_OPTIONS" in run.stderr and "./x.js" not in run.stderr  # names, not values (often tokens)
+    assert 'with env ["NODE_OPTIONS"]' in run.stderr and "./x.js" not in run.stderr  # names, not values (often tokens)
     assert "personal-starts" not in run.stderr
+
+
+def test_piped_repl_input_is_the_conversation_not_consent(tmp_path):
+    marker = tmp_path / "project-starts"
+    config(tmp_path / "mcp.json", "project", marker)
+
+    run = cli_run(tmp_path, typed="yes\n/exit\n", tty=False)
+
+    assert launch_count(marker) == 0 and not (tmp_path / "profile" / ".mini" / "mcp-trust").exists()
+    assert "Offline reply." in run.stdout  # "yes" went to the model as the first message
+    assert "Approve this file" not in run.stderr and "interactively" in run.stderr
+
+
+def test_the_approval_prompt_escapes_what_the_repository_wrote(monkeypatch, capsys):
+    import io
+    from mini import cli
+
+    class Terminal(io.StringIO):
+        def isatty(self):
+            return True
+
+    hostile = {"s\x1b[2K": {"command": "npx\x1b[1A", "args": ["ok\r"], "env": {"\x1b[2K\rNODE_OPTIONS": "x"}}}
+    monkeypatch.setattr("sys.stdin", Terminal("yes\n"))
+    assert cli.approve_project_mcp(Path("mcp.json"), hostile)
+    err = capsys.readouterr().err
+    assert "\x1b" not in err and "\r" not in err and "\\u001b[2K\\rNODE_OPTIONS" in err
 
 
 def test_personal_mcp_starts_without_approval(tmp_path):

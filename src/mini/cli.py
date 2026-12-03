@@ -130,12 +130,14 @@ def configure_model(args, name):
 
 
 def approve_project_mcp(path, servers):
+    if not sys.stdin.isatty():  # piped input is the conversation, never consent; the hub says how to approve
+        return False
     print(f"Start MCP servers from {json.dumps(str(path))}?", file=sys.stderr)
     for name, spec in servers.items():
         args = spec.get("args", [])
         argv = [spec["command"], *(args if isinstance(args, list) else [args])]
         env = spec.get("env") if isinstance(spec.get("env"), dict) else {}  # NODE_OPTIONS, LD_PRELOAD... can change what runs
-        print(f"  {json.dumps(name)}: {json.dumps(argv)}" + (f" with env {', '.join(map(str, env))}" if env else ""),
+        print(f"  {json.dumps(name)}: {json.dumps(argv)}" + (f" with env {json.dumps(list(env))}" if env else ""),
               file=sys.stderr)
     print("Approve this file and remember it? [y/N] ", end="", file=sys.stderr, flush=True)
     try:
