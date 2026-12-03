@@ -151,9 +151,11 @@ def test_an_error_mid_stream_stops_the_turn_cleanly(ws, http, monkeypatch):
 
 def test_a_cut_off_reply_and_an_empty_one(ws, http, monkeypatch):
     agent, _ = run(ws, http, monkeypatch, [chunks({"content": "long"}, finish="length"), chunks({"content": "rest"}),
-                                           chunks({"role": "assistant"})])
+                                           chunks({"role": "assistant"}), chunks({"content": "ok"})])
     assert agent.turn("hi") == "end_turn" and agent.final_text() == "rest"  # asked to go on after the cut
-    assert agent.turn("again") == "end_turn" and agent.messages[-1]["content"][0]["text"].startswith("(")
+    assert agent.turn("again") == "end_turn" and agent.final_text() == "ok"  # an empty reply: asked to go on too
+    empty, nudge = agent.messages[-3:-1]
+    assert empty["content"][0]["text"].startswith("(no content") and nudge == {"role": "user", "content": loop.SILENT}
 
 
 def test_a_models_json_body_goes_with_every_request_and_cache_writes_are_priced(ws, http, monkeypatch):
@@ -168,3 +170,13 @@ def test_a_models_json_body_goes_with_every_request_and_cache_writes_are_priced(
     assert agent.cost == pytest.approx((4 * 1 + 15_054 * 1.25 + 20 * 4) / 1e6) and agent.last_context == 15_078
     assert agent.summarize()
     assert [(b["provider"], b["max_tokens"]) for b in http["bodies"]] == [(pin, 512)] * 2
+
+
+def test_a_reasoning_only_reply_is_sent_back_whole_with_a_nudge(ws, http, monkeypatch):
+    agent, _ = run(ws, http, monkeypatch, [chunks({"role": "assistant", "reasoning_content": "Planning the tests."}),
+                                           chunks({"content": "Report: done."})])
+    assert agent.turn("add tests and report") == "end_turn" and agent.final_text() == "Report: done."
+    b0, b1 = http["bodies"]
+    assert b1["messages"][:2] == b0["messages"]  # append-only
+    assert b1["messages"][2:] == [{"role": "assistant", "reasoning_content": "Planning the tests.", "content": ""},  # as it came
+                                  {"role": "user", "content": loop.SILENT}]

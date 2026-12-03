@@ -103,6 +103,8 @@ CUT_OFF = {"thinking": "Your last response hit the output limit while you were s
            "tool": "Your last response hit the output limit inside a tool call, so the call didn't run. Make it "
                    "smaller: write a long file in parts (write the start, then add to it with edit), or split the work "
                    "into several calls."}
+SILENT = ("Your last response had no text and no tool call. If the task is done, give the answer or report it asks for; "
+          "otherwise continue with the next step.")
 
 TASK_LOW = " Here it runs on your own model, so it usually costs more than doing the work yourself."
 
@@ -406,7 +408,7 @@ class Agent:
         self.goal_claim = None
         self.repair()  # closes anything an earlier Ctrl-C left open; only appends
         self.add_user(content, harness)
-        paused, cut_offs = [], 0  # paused: replies that paused on a server tool, committed with the one that completes them
+        paused, cut_offs, silent = [], 0, 0  # paused: replies that paused on a server tool, committed with the one that completes them
         while True:
             try:
                 resp = self.call(paused)
@@ -448,12 +450,19 @@ class Agent:
                     if self.should_compact() and self.compact():  # long tool loops must not outgrow the window
                         self.add_user("Context was compacted. Continue the current task from the summary.", True)
                     continue
+            said = any(b["type"] == "text" and b["text"].strip() for b in blocks)
+            silent = silent + 1 if resp.stop_reason == "end_turn" and not uses and not said else 0  # in a row
+            if 0 < silent <= 2:  # reasoning only, or nothing, mid-task: headless, nobody is there to say "continue"
+                self.ui.note("the reply had no text or tool call; asking the model to go on")
+                self.add_user(SILENT, True)  # the reply stays as returned, like a cut-off one's thinking
+                continue
+            if silent:
+                self.ui.warn("the model replied with no text or tool call three times in a row; stopped")
             if resp.stop_reason == "max_tokens":  # the reply is kept as returned; a note says what happened
                 if cut:
                     self.ui.note("the reply hit the output limit; asking the model to go on")
                     if not uses:  # with a call, the note went in with its result
-                        self.add_user(CUT_OFF["text" if any(b["type"] == "text" and b["text"].strip() for b in blocks)
-                                              else "thinking"], True)
+                        self.add_user(CUT_OFF["text" if said else "thinking"], True)
                     continue
                 self.ui.warn("the reply hit the output limit three times in a row; stopped")
             if resp.stop_reason == "refusal":

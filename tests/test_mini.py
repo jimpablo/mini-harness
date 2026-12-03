@@ -2540,3 +2540,23 @@ def test_a_models_json_body_goes_with_every_request(ws, monkeypatch):
     plain, client, _ = make(ws, [reply(text("one"))], model="claude-sonnet-5-5")
     plain.turn("hello")
     assert "extra_body" not in client.requests[0]  # no "body": the request is as before
+
+
+def test_a_reply_with_no_text_or_tool_call_is_nudged_not_taken_as_the_end(ws):
+    (ws / "a.txt").write_text("hi\n")
+    script = [reply(tool("read", {"path": "a.txt"}), stop="tool_use"), reply(thinking()),  # reasoning only, mid-task
+              reply(), reply(text("Report: read a.txt."))]  # then nothing at all, then the report
+    agent, client, ui = make(ws, script)
+    assert agent.turn("read it and report") == "end_turn" and agent.final_text() == "Report: read a.txt."
+    assert_append_only(client.requests)
+    second, third = client.requests[2]["messages"], client.requests[3]["messages"]
+    assert second[-2] == {"role": "assistant", "content": [thinking()]}  # kept as returned
+    assert second[-1] == third[-1] == {"role": "user", "content": loop.SILENT}
+    assert third[-2]["content"][0]["text"].startswith("(no content")
+    assert len(ui.notes) == 2 and not ui.warnings
+
+
+def test_three_silent_replies_in_a_row_end_the_turn(ws):
+    agent, client, ui = make(ws, [reply(thinking()), reply(thinking()), reply(thinking()), reply(text("unused"))])
+    assert agent.turn("go") == "end_turn" and len(client.requests) == 3
+    assert ui.warnings == ["the model replied with no text or tool call three times in a row; stopped"]
