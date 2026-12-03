@@ -1,6 +1,6 @@
 # AGENTS.md
 
-mini is a minimal agent harness for any model that speaks Anthropic's Messages API (Claude, and others such as DeepSeek through their Anthropic-compatible endpoints) OpenAI's Responses API (GPT, Grok) or Chat Completions (Gemini, OpenRouter, most local servers), the last two through translation layers in `responses.py` and `chat.py`. It has a tool loop, five local tools, append-only sessions, compaction, skills, MCP over stdio, subagents and `/goal`. It exists to be read. Keep it small.
+mini is a minimal agent harness for any model that speaks Anthropic's Messages API (Claude, and others such as DeepSeek through their Anthropic-compatible endpoints) OpenAI's Responses API (GPT, Grok) or Chat Completions (Gemini, OpenRouter, most local servers), the last two through translation layers in `responses.py` and `chat.py`. It has a tool loop, five local tools, append-only sessions, compaction, skills, MCP over stdio, subagents and `/goal`, and runs in a terminal or, through `acp.py`, in an editor over the Agent Client Protocol. It exists to be read. Keep it small.
 
 ## Rules for changing it
 

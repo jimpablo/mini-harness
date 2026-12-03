@@ -3,11 +3,11 @@
 
 # mini
 
-An agent harness built for teaching, with a core of about 1,560 lines of Python and three dependencies.
+An agent harness built for teaching: a core of about 1,560 lines of Python and three dependencies, small enough to read in one sitting.
 
 Other minimal harnesses exist, but none has goal mode, permissions, skills and MCP servers. I wanted a fully working one to explain how a harness is built, down to Anthropic's server-side compaction. That's why it's built around Claude's API. It also runs other models: GPT, Grok, DeepSeek, Gemini, popular OpenRouter models and local Ollama models by name, and any other model through Anthropic's Messages format, OpenAI's Responses format or Chat Completions, from Gemini and OpenRouter to Ollama on your own machine ([Models](#models)).
 
-It has a tool loop, five local tools plus web search, sessions you can resume, compaction, Agent Skills, MCP servers, subagents, a `/goal` mode with an independent reviewer, permission prompts with an optional AI judge, and memory kept in markdown files.
+It has a tool loop, five local tools plus web search, sessions you can resume, compaction, Agent Skills, MCP servers, subagents, a `/goal` mode with an independent reviewer, permission prompts with an optional AI judge, and memory kept in markdown files. It runs in a terminal, or inside an editor such as Zed over the Agent Client Protocol.
 
 ## What's different
 
@@ -21,13 +21,13 @@ It has a tool loop, five local tools plus web search, sessions you can resume, c
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/img/compare-dark.png">
-  <img src="docs/img/compare-light.png" alt="Mini Harness compared with mini-swe-agent, nanocode, Pi, Codex CLI and Claude Code before ACP support. The current mini figures are in the text table below.">
+  <img src="docs/img/compare-light.png" alt="Mini Harness (this repo) compared with mini-swe-agent, nanocode, Pi, Codex CLI and Claude Code on code size, dependencies, tools, sessions, compaction, Claude's server-side compaction, permissions, subagents, goal mode, MCP and skills. The same table is below as text.">
 </picture>
 
 As of November 2026. Pi is built to be extended; mini is built to be read.
 
 <details>
-<summary>Comparison table with current mini figures</summary>
+<summary>The same table as text</summary>
 
 | | **Mini Harness** | mini-swe-agent | nanocode | Pi | Codex CLI | Claude Code |
 |---|---|---|---|---|---|---|
@@ -211,7 +211,7 @@ Use the full path to the mini executable if Zed can't find it on its PATH. Model
 - Cancel from the editor and continue in the same thread. Use `/goal`, `/compact`, `/effort`, `/context`, and `/dream` from the composer. If the agent needs an answer, it can ask in its reply. The editor can display context usage and the cumulative USD cost when mini knows it.
 - Reopen a thread by its session ID in the same project. mini replays the conversation from its JSONL log, including turns before compaction. When the editor passes stdio MCP servers, they take precedence over local entries of the same name. On reload, a tool is available when the current server reports its frozen name and schema. Start a new thread to pick up tools added since the session began.
 
-[`src/mini/acp.py`](src/mini/acp.py) translates between mini's loop and ACP v1 over stdio. It is counted separately from the core.
+[`src/mini/acp.py`](src/mini/acp.py) translates between mini's loop and ACP v1 over stdio, in about 520 lines counted apart from the core.
 
 ## Models
 
@@ -345,4 +345,4 @@ A full-screen UI, hooks, plugins, a sandbox, checkpoints (use git), forked or pa
 uv run pytest -q
 ```
 
-257 offline tests cover the agent loop, the Responses and Chat Completions translations, and MCP over stdio. The ACP tests drive mini over subprocess pipes with the real ACP SDK client and scripted replies. They include prompts through the installed launcher against loopback endpoints for Messages and Responses. The tests check streaming, edits, permissions, cancellation, replay after restart, and that ACP sessions preserve the same transcript invariants. `AGENTS.md` has the rules for changing the code.
+257 offline tests (253 run on macOS and Linux) cover the agent loop, the Responses and Chat Completions translations, and MCP over stdio. The ACP tests drive mini over subprocess pipes with the real ACP SDK client and scripted replies. They include prompts through the installed launcher against loopback endpoints for Messages and Responses. The tests check streaming, edits, permissions, cancellation, replay after restart, and that ACP sessions preserve the same transcript invariants. `AGENTS.md` has the rules for changing the code.
