@@ -21,47 +21,47 @@ It has a tool loop, five local tools plus web search, sessions you can resume, c
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/img/compare-dark.png">
-  <img src="docs/img/compare-light.png" alt="Mini Harness (this repo) compared with mini-swe-agent, nanocode, Pi, Codex CLI and Claude Code on code size, dependencies, tools, sessions, compaction, Claude's server-side compaction, permissions, subagents, goal mode, MCP, skills and editor support over ACP. The same table is below as text.">
+  <img src="docs/img/compare-light.png" alt="Mini Harness (this repo) compared with mini-swe-agent, nanocode, Freehand, Pi, Codex CLI and Claude Code on code size, dependencies, tools, sessions, compaction, Claude's server-side compaction, permissions, subagents, goal mode, MCP, skills and editor support over ACP. The same table is below as text.">
 </picture>
 
-As of November 2026; the ACP row, December 2026. Pi is built to be extended; mini is built to be read.
+As of November 2026; the ACP row and Freehand, December 2026. Pi is built to be extended; mini is built to be read.
 
 <details>
 <summary>The same table as text</summary>
 
-| | **Mini Harness** | mini-swe-agent | nanocode | Pi | Codex CLI | Claude Code |
-|---|---|---|---|---|---|---|
-| Code | ~1,690 + ~810 lines (Python: core + Responses, Chat Completions and ACP adapters) | ~4,000 lines (Python) | ~220 lines (one Python file) | ~115K lines (TypeScript; loop alone ~1,800) | ~1.4M lines (Rust) |  |
-| Dependencies | 3 (anthropic, mcp, agent-client-protocol) | 14 (litellm, pydantic, textual...) | 0 (standard library) | 22 (5 are its own packages) | 77 (52 are its own crates) |  |
-| Tools | 5 + web search (+ subagent, ask user, goal done) | bash only | 6 | 4 (+6 optional) | many | many |
-| Sessions | yes | no | no | yes, branching | yes, branching | yes, branching |
-| Compaction | yes | no | no | yes | yes | yes |
-| Claude's server compaction | yes | no | no | no, own summary, drops thinking | no, no Claude models | no, own summary, drops thinking |
-| Permissions | yes, plus judge | yes, confirm mode; container optional | no | no, docs advise a container | yes | yes |
-| Subagents | yes | no | no | no, by design | yes | yes |
-| Goal mode | yes, verify command + reviewer | no | no | no | yes, the worker marks it done | yes, a judge model, no tools |
-| MCP | yes | no | no | yes | yes | yes |
-| Skills | yes | no | no | yes | yes | yes |
-| Editors (ACP) | yes, built in: `mini --acp` | no | no | via adapter, community pi-acp | via adapter, codex-acp | via adapter, claude-agent-acp |
+| | **Mini Harness** | mini-swe-agent | nanocode | Freehand | Pi | Codex CLI | Claude Code |
+|---|---|---|---|---|---|---|---|
+| Code | ~1,690 + ~810 lines (Python: core + Responses, Chat Completions and ACP adapters) | ~4,000 lines (Python) | ~220 lines (one Python file) | ~31K lines (Python + web UI; runtime alone ~4,400) | ~115K lines (TypeScript; loop alone ~1,800) | ~1.4M lines (Rust) |  |
+| Dependencies | 3 (anthropic, mcp, agent-client-protocol) | 14 (litellm, pydantic, textual...) | 0 (standard library) | 3 (anthropic, rich, prompt_toolkit) | 22 (5 are its own packages) | 77 (52 are its own crates) |  |
+| Tools | 5 + web search (+ subagent, ask user, goal done) | bash only | 6 | bash only (the model edits its own transcript) | 4 (+6 optional) | many | many |
+| Sessions | yes | no | no | yes, branching | yes, branching | yes, branching | yes, branching |
+| Compaction | yes | no | no | yes, opt-in, off by default | yes | yes | yes |
+| Claude's server compaction | yes | no | no | no, own summary | no, own summary, drops thinking | no, no Claude models | no, own summary, drops thinking |
+| Permissions | yes, plus judge | yes, confirm mode; container optional | no | no, no sandbox, by design | no, docs advise a container | yes | yes |
+| Subagents | yes | no | no | no, by design | no, by design | yes | yes |
+| Goal mode | yes, verify command + reviewer | no | no | no | no | yes, the worker marks it done | yes, a judge model, no tools |
+| MCP | yes | no | no | yes, called through bash, not as tools | yes | yes | yes |
+| Skills | yes | no | no | yes | yes | yes | yes |
+| Editors (ACP) | yes, built in: `mini --acp` | no | no | no | via adapter, community pi-acp | via adapter, codex-acp | via adapter, claude-agent-acp |
 
 </details>
 
 ### On Terminal-Bench 2.1
 
-[Terminal-Bench 2.1](https://www.tbench.ai/) gives an agent a job in a Docker container, such as building a Cython extension, setting up a git web server or booting an Alpine VM in QEMU, and checks the result with hidden tests. On all 89 tasks, run through Harbor with Claude Haiku 5.5 at high effort for every harness, three runs each, [mini 1.0.3](https://github.com/phuryn/mini-harness/tree/v1.0.3) passed 72.0 on average: third of nine harnesses, behind Kilo Code (74.0) and Claude Code (72.7), with the fewest agent minutes (571 a run) and for $3.28 a run.
+[Terminal-Bench 2.1](https://www.tbench.ai/) gives an agent a job in a Docker container, such as building a Cython extension, setting up a git web server or booting an Alpine VM in QEMU, and checks the result with hidden tests. On all 89 tasks, run through Harbor with Claude Haiku 5.5 at high effort for every harness, three runs each, [mini 1.0.3](https://github.com/phuryn/mini-harness/tree/v1.0.3) passed 72.0 on average: third of ten harnesses, behind Kilo Code (74.0) and Claude Code (72.7), with the fewest agent minutes (571 a run) and for $3.28 a run.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/img/terminal-bench-2.1-dark.png">
-  <img src="docs/img/terminal-bench-2.1-light.png" alt="Terminal-Bench 2.1, Claude Haiku 5.5 at high effort, mean tasks passed of 89 over three runs, with agent minutes and cost per run: Kilo Code 74.0 (624 min, $2.39), Claude Code 72.7 (633 min, $5.15), Mini Harness 72.0 (571 min, $3.28), Hermes Agent 71.0 (798 min, ~$1.69), Pi 70.3 (636 min, $4.75), mini-swe-agent 69.7 (674 min, $5.75), OpenCode 2 69.0 (610 min, $5.17), Terminus 2 67.7 (745 min, $11.61), OpenCode 60.0 (577 min, $1.88).">
+  <img src="docs/img/terminal-bench-2.1-light.png" alt="Terminal-Bench 2.1, Claude Haiku 5.5 at high effort, mean tasks passed of 89 over three runs, with agent minutes and cost per run: Kilo Code 74.0 (624 min, $2.39), Claude Code 72.7 (633 min, $5.15), Mini Harness 72.0 (571 min, $3.28), Hermes Agent 71.0 (798 min, ~$1.69), Pi 70.3 (636 min, $4.75), mini-swe-agent 69.7 (674 min, $5.75), Freehand 69.3 (632 min, $2.88), OpenCode 2 69.0 (610 min, $5.17), Terminus 2 67.7 (745 min, $11.61), OpenCode 60.0 (577 min, $1.88).">
 </picture>
 
-Most gaps are within run-to-run noise: each harness's score moved by 2 to 9 tasks between its own runs. Kilo Code, Claude Code, Hermes Agent and Pi ran together; Mini Harness and then the other four ran right after, with the same tasks, settings and machine size.
+Most gaps are within run-to-run noise: each harness's score moved by 2 to 9 tasks between its own runs. Kilo Code, Claude Code, Hermes Agent and Pi ran together; Mini Harness and then the other four ran right after, with the same tasks, settings and machine size. Freehand ran a month later, on 6 Dec 2026, on nine fresh machines of the same size, with the same tasks and settings.
 
-The same benchmark on DeepSeek V4.1 Flash 1017 at high effort, with all nine harnesses running side by side: [mini 1.0.4](https://github.com/phuryn/mini-harness/tree/v1.0.4) passed 75.0 on average, fourth of nine, behind Claude Code (77.7), mini-swe-agent (77.3) and OpenCode (75.7), for $2.25 a run.
+The same benchmark on DeepSeek V4.1 Flash 1017 at high effort, with the first nine harnesses running side by side and Freehand a month later: [mini 1.0.4](https://github.com/phuryn/mini-harness/tree/v1.0.4) passed 75.0 on average, fourth of ten, behind Claude Code (77.7), mini-swe-agent (77.3) and OpenCode (75.7), for $2.25 a run.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/img/terminal-bench-2.1-deepseek-dark.png">
-  <img src="docs/img/terminal-bench-2.1-deepseek-light.png" alt="Terminal-Bench 2.1, DeepSeek V4.1 Flash 1017 at high effort, mean tasks passed of 89 over three runs, with agent minutes and cost per run: Claude Code 77.7 (773 min, $2.84), mini-swe-agent 77.3 (724 min, $2.44), OpenCode 75.7 (709 min, $1.56), Mini Harness 75.0 (851 min, $2.25), OpenCode 2 73.3 (692 min, $1.87), Kilo Code 73.3 (694 min, $1.89), Pi 71.3 (670 min, $1.74), Hermes Agent 71.3 (1029 min, ~$2.42), Terminus 2 70.0 (874 min, $3.72).">
+  <img src="docs/img/terminal-bench-2.1-deepseek-light.png" alt="Terminal-Bench 2.1, DeepSeek V4.1 Flash 1017 at high effort, mean tasks passed of 89 over three runs, with agent minutes and cost per run: Claude Code 77.7 (773 min, $2.84), mini-swe-agent 77.3 (724 min, $2.44), OpenCode 75.7 (709 min, $1.56), Mini Harness 75.0 (851 min, $2.25), OpenCode 2 73.3 (692 min, $1.87), Kilo Code 73.3 (694 min, $1.89), Freehand 72.3 (827 min, $2.65), Pi 71.3 (670 min, $1.74), Hermes Agent 71.3 (1029 min, ~$2.42), Terminus 2 70.0 (874 min, $3.72).">
 </picture>
 
 Here too most gaps are noise: a harness's score moved by 1 to 9 tasks between its own runs. Cost is each harness's tokens at DeepSeek's off-peak price, thinking included.
