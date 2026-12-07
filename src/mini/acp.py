@@ -348,13 +348,14 @@ class Editor:
 
     def build(self, cwd, session, servers, mode):
         meta = next((e for e in session.events() if e["kind"] == "meta"), {})
-        model = meta.get("model") or self.args.model or MAIN_MODEL
+        default = self.args.model or MAIN_MODEL  # --model, else MINI_MODEL or models.json's "main"
+        model = meta.get("model") or default
         configure_model(self.args, model)
         cfg = model_config(model)
         plan = lambda m: model_config(m).get("auth") == "chatgpt"
-        if meta and self.args.model and plan(model) != plan(self.args.model):  # the editor shows no model: never bill the other
+        if meta and plan(model) != plan(default):  # the editor shows no model: never bill the other
             on = lambda m: f"{m}, on your ChatGPT plan" if plan(m) else f"{m}, not on your ChatGPT plan"
-            raise RuntimeError(f"This thread runs on {on(model)}, and mini is now set to {on(self.args.model)}. Start a new "
+            raise RuntimeError(f"This thread runs on {on(model)}, and mini is now set to {on(default)}. Start a new "
                                f"thread, or set mini back to {model} to continue this one.")
         need_key(model, self.factory)
         forwarded = {server.name: {"command": server.command, "args": server.args,

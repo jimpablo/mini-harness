@@ -280,7 +280,7 @@ def test_a_resumed_session_refuses_another_model_rather_than_ignoring_it(ws, htt
     assert len(http["bodies"]) == 1
 
 
-def test_an_editor_moved_onto_the_plan_refuses_a_thread_that_runs_on_a_key(ws, http):
+def test_an_editor_moved_onto_the_plan_refuses_a_thread_that_runs_on_a_key(ws, http, monkeypatch):
     from types import SimpleNamespace
     from mini import acp
     from test_responses import MODEL, gpt
@@ -295,6 +295,9 @@ def test_an_editor_moved_onto_the_plan_refuses_a_thread_that_runs_on_a_key(ws, h
     model, _, hub = build("gpt-6.1-sol")  # another model on a key: the thread goes on on its own, as before
     hub.close()
     assert model == MODEL and len(http["bodies"]) == 1
+    monkeypatch.setattr(acp, "MAIN_MODEL", "chatgpt/gpt-6.2-sol")  # set by MINI_MODEL or models.json, not --model
+    with pytest.raises(RuntimeError, match="now set to chatgpt/gpt-6.2-sol, on your ChatGPT plan"):
+        build(None)
 
 
 def plan_sse(*items):
@@ -314,6 +317,19 @@ def test_a_plan_reply_is_read_from_its_items_as_they_finish(ws, http):
     assert agent.turn("reverse the words in notes.txt") == "end_turn" and agent.final_text() == "beta alpha"
     sent = http["bodies"][1]["input"]
     assert [i.get("type") for i in sent[-3:]] == ["message", "function_call", "function_call_output"]  # in order
+
+
+def test_a_finished_item_without_its_place_is_never_put_in_a_guessed_one(ws, http):
+    from test_responses import gpt
+    stray = [f"data: {json.dumps({'type': 'response.output_item.done', 'item': msg('hi')})}\n\n".encode()]
+    lines = sse(msg("hi"))
+    agent, _ = gpt(ws, http, [lines[:3] + stray + lines[3:]])
+    assert agent.turn("hi") == "end_turn" and agent.final_text() == "hi"  # the final response's list, as sent
+    chatgpt.save({**REGISTERED, "access_token": "at-1", "refresh_token": "rt-1", "expires_at": time.time() + 3600})
+    lines = plan_sse(msg("Reading.", "commentary"), call("read", {"path": "a.txt"}))  # the call at 1 finishes first
+    http["script"] = [lines[:4] + stray + lines[4:], sse(msg("done"))]
+    agent = Agent(str(ws), Session.create(str(ws)), QuietUI(), Approver(auto=True), model="chatgpt/gpt-6.2-sol")
+    assert agent.turn("hi") == "error"  # loud, rather than the text in the call's place and the call dropped
 
 
 def test_logout_before_mini_ever_ran_and_a_failed_save_leaves_no_tokens_behind(ws, capsys, monkeypatch):

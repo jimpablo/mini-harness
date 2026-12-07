@@ -154,7 +154,7 @@ class Stream:
     def events(self):
         """Server-sent events, mapped to the two deltas the loop shows. Every event is yielded, so the loop knows
         the stream started even when a reply has no text."""
-        self.items = {}  # each finished item by its place: a ChatGPT plan's final response leaves the list out
+        self.items = []  # each finished item as it came: a ChatGPT plan's final response leaves the list out
         try:
             for line in self.r:
                 data = line[5:].strip() if line.startswith(b"data:") else b""
@@ -171,7 +171,7 @@ class Stream:
                     raise failed((ev.get("response") or {}).get("error") or ev.get("error") or ev)
                 else:
                     if t == "response.output_item.done":
-                        self.items[ev.get("output_index", len(self.items))] = ev["item"]
+                        self.items.append(ev)
                     if t in ("response.completed", "response.incomplete"):
                         self.final = ev["response"]
                     yield SimpleNamespace(type=t)
@@ -180,7 +180,7 @@ class Stream:
 
     def get_final_message(self):
         if self.final and not self.final.get("output"):
-            self.final["output"] = [self.items[i] for i in sorted(self.items)]
+            self.final["output"] = [e["item"] for e in sorted(self.items, key=lambda e: e["output_index"])]
         return self.final and to_message(self.final, self.kw["model"])
 
 
