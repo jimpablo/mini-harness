@@ -39,6 +39,7 @@ MODELS = CONFIG["models"]
 MAIN_MODEL = os.environ.get("MINI_MODEL", CONFIG["main"])
 SUB_MODEL, CHEAP_MODEL = CONFIG["subagent"], CONFIG["subagent_cheap"]
 COMPACT_AT = int(os.environ.get("MINI_COMPACT_AT", MODELS["claude-*"]["compact_at"]))  # input tokens, Claude
+AUTOCOMPACT = {}  # model: tokens, set for this run by --autocompact or /autocompact; over MINI_COMPACT_AT
 BETAS = ["compact-2026-09-04", "thinking-binding-controls-2026-08-01"]
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
 
@@ -618,7 +619,9 @@ class Agent:
                          {"role": "assistant", "content": [{"type": "text", "text": "Understood, continuing from it."}]}]
 
     def compact_at(self) -> int:
-        own = self.cfg if self.other else MODELS.get(self.model, {})  # Claude without its own entry: the default
+        if self.model in AUTOCOMPACT:
+            return AUTOCOMPACT[self.model]
+        own = model_config(self.model) if self.other else MODELS.get(self.model, {})  # afresh: /autocompact default
         return int(os.environ.get("MINI_COMPACT_AT", own["compact_at"])) if "compact_at" in own else COMPACT_AT
 
     def should_compact(self):

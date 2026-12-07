@@ -974,7 +974,7 @@ def test_context_report_uses_the_reported_size_and_splits_it(ws):
     assert "No request since" in context_report(agent)  # a fresh session, or just compacted: never "0 tokens"
     agent.messages, agent.last_context = [{"role": "user", "content": "hi"}], 12_000
     report = context_report(agent)  # the fake client can't count tokens, so the fixed parts are estimated
-    assert report.startswith("12,000 of 1,000,000 tokens (1.2%)") and "compacts at 150,000" in report
+    assert report.startswith("12,000 of 1,000,000 tokens (1.2%)") and "compacts at 400,000" in report
     split = [int(x.replace(",", "")) for x in re.findall(r"^\s+([\d,]+)\s", report, re.M)]
     assert sum(split) == 12_000 and "conversation (1 messages)" in report and "estimated" in report
     assert "$" not in report
@@ -1095,6 +1095,66 @@ def test_effort_switch_mid_session_keeps_history(ws):
     agent.turn("two")
     assert [r["output_config"]["effort"] for r in client.requests] == ["high", "low"]
     assert_append_only(client.requests)
+
+
+@pytest.fixture
+def thresholds(monkeypatch):
+    """/autocompact changes the run's thresholds and MODELS: put both back."""
+    for m in ("claude-opus-5-5", "deepseek-flash"):
+        monkeypatch.setitem(loop.MODELS, m, loop.MODELS[m])
+    yield
+    loop.AUTOCOMPACT.clear()
+
+
+def test_autocompact_reads_250000_250k_and_1m():
+    from mini.cli import tokens
+    assert [tokens(x) for x in ("250000", "250k", "250K", "1M", "1.5m", "250,000")] == [
+        250_000, 250_000, 250_000, 1_000_000, 1_500_000, 250_000]
+    for bad in ("250", "", "k", "abc", "inf", "nan", "-300k"):  # under 10k is a typo, not a threshold
+        with pytest.raises(ValueError):
+            tokens(bad)
+
+
+def test_autocompact_is_saved_for_the_model_and_default_takes_it_out(ws, monkeypatch, thresholds):
+    from mini.cli import session_command
+    home, said = ws.parent / "home", []
+    home.mkdir()
+    (home / "models.json").write_text(json.dumps({"main": "x", "models": {"claude-opus-5-5": {"compact_at": 300000, "y": 1}}}))
+    monkeypatch.setenv("MINI_COMPACT_AT", "500")  # what the user sets in a session wins over it
+    agent, client, _ = make(ws, [reply(text("a")), reply(text("b"))])
+    agent.turn("one")
+    session_command(agent, "/autocompact", "400k", said.append)
+    assert agent.compact_at() == 400_000 and said[-1].endswith("saved for this model")
+    saved = json.loads((home / "models.json").read_text())
+    assert saved["main"] == "x" and saved["models"]["claude-opus-5-5"] == {"compact_at": 400_000, "y": 1}
+    session_command(agent, "/autocompact", "2M", said.append)  # more than Opus holds: 1M less its 128K reply
+    assert agent.compact_at() == 872_000 and "so it compacts at 872,000" in said[-1]
+    session_command(agent, "/autocompact", "250", said.append)
+    assert "10k" in said[-1] and agent.compact_at() == 872_000
+    session_command(agent, "/autocompact", "", said.append)
+    assert said[-1].startswith("auto-compact at 872,000 tokens on claude-opus-5-5")
+    monkeypatch.delenv("MINI_COMPACT_AT")
+    session_command(agent, "/autocompact", "default", said.append)
+    assert agent.compact_at() == loop.COMPACT_AT == 400_000 and said[-1].endswith("its default")
+    assert json.loads((home / "models.json").read_text())["models"]["claude-opus-5-5"] == {"y": 1}
+    agent.turn("two")
+    assert_append_only(client.requests)
+    other, _, _ = ds(ws, [])  # another provider's threshold comes from its entry, read again after a change
+    session_command(other, "/autocompact", "300k", said.append)
+    assert other.compact_at() == 300_000 and Agent(str(ws), Session.create(str(ws)), QuietUI(), Approver(auto=True),
+                                                   client=FakeClient([]), model="deepseek-flash").compact_at() == 300_000
+    session_command(other, "/autocompact", "default", said.append)
+    assert other.compact_at() == 800_000 and "deepseek-flash" not in json.loads((home / "models.json").read_text())["models"]
+
+
+def test_the_autocompact_flag_lasts_one_run_and_saves_nothing(ws, thresholds, capsys):
+    from types import SimpleNamespace
+    from mini.cli import configure_model
+    args = SimpleNamespace(prices=None, base_url=None, api=None, key_env=None, window=None, autocompact=5_000_000)
+    configure_model(args, "claude-opus-5-5")
+    agent, _, _ = make(ws, [])
+    assert agent.compact_at() == 872_000 and "compacts at 872,000" in capsys.readouterr().err
+    assert not (ws.parent / "home" / "models.json").exists()
 
 
 def judge_reply(monkeypatch, verdict=None, confidence=1.0, error=None):

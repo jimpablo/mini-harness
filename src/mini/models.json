@@ -4,14 +4,14 @@
   "subagent_cheap": "claude-haiku-5-5",
   "models": {
     "claude-*": {
-      "window": 1000000, "compact_at": 150000, "search": 0.01, "fallbacks": true,
+      "window": 1000000, "compact_at": 400000, "search": 0.01, "fallbacks": true,
       "efforts": ["low", "medium", "high", "xhigh", "max"],
       "prices": {"input": 4, "output": 20, "cache_read": 0.20, "cache_write": 5}
     },
     "claude-opus-5-5": {"max_output": 128000, "prices": {"input": 4, "output": 20, "cache_read": 0.20, "cache_write": 5}},
     "claude-sonnet-5-5": {"max_output": 128000, "prices": {"input": 2, "output": 10, "cache_read": 0.20, "cache_write": 2.5}},
     "claude-haiku-5-5": {
-      "fallbacks": false, "max_output": 128000,
+      "fallbacks": false, "max_output": 128000, "compact_at": 150000,
       "prices": {"input": 0.10, "output": 0.50, "cache_read": 0.01, "cache_write": 0.125},
       "prices_long": {"over": 100000, "input": 0.50, "output": 2.50, "cache_read": 0.05, "cache_write": 0.625}
     },
@@ -31,7 +31,6 @@
       "efforts": ["low", "medium", "high", "xhigh"]
     },
     "gpt-6.2-sol": {
-      "compact_at": 800000,
       "prices": {"input": 2, "output": 10, "cache_read": 0.10, "cache_write": 2.5},
       "prices_long": {"over": 272000, "input": 4, "output": 15, "cache_read": 0.20, "cache_write": 5}
     },
@@ -68,7 +67,7 @@
     "minimax/*": {"base_url": "https://openrouter.ai/api/v1", "api": "chat", "key": "OPENROUTER_API_KEY", "prices": "reported", "efforts": ["low", "medium", "high"], "window": 1048576},
     "mistralai/*": {"base_url": "https://openrouter.ai/api/v1", "api": "chat", "key": "OPENROUTER_API_KEY", "prices": "reported", "efforts": ["low", "medium", "high"], "window": 262144},
     "moonshotai/*": {"base_url": "https://openrouter.ai/api/v1", "api": "chat", "key": "OPENROUTER_API_KEY", "prices": "reported", "efforts": ["low", "medium", "high"], "window": 1048576},
-    "openai/*": {"base_url": "https://openrouter.ai/api/v1", "api": "chat", "key": "OPENROUTER_API_KEY", "prices": "reported", "efforts": ["low", "medium", "high"], "window": 1050000},
+    "openai/*": {"base_url": "https://openrouter.ai/api/v1", "api": "chat", "key": "OPENROUTER_API_KEY", "prices": "reported", "efforts": ["low", "medium", "high"], "window": 1050000, "compact_at": 250000},
     "qwen/*": {"base_url": "https://openrouter.ai/api/v1", "api": "chat", "key": "OPENROUTER_API_KEY", "prices": "reported", "efforts": ["low", "medium", "high"], "window": 1000000},
     "tencent/*": {"base_url": "https://openrouter.ai/api/v1", "api": "chat", "key": "OPENROUTER_API_KEY", "prices": "reported", "efforts": ["low", "medium", "high"], "window": 1048576},
     "x-ai/*": {"base_url": "https://openrouter.ai/api/v1", "api": "chat", "key": "OPENROUTER_API_KEY", "prices": "reported", "efforts": ["low", "medium", "high"], "window": 500000},

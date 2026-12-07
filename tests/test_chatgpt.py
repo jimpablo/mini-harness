@@ -217,7 +217,7 @@ def test_requests_on_the_plan_take_the_token_and_the_body_this_route_accepts(ws,
     roles = [i.get("role") for i in body["input"]]
     assert "system" not in roles and "developer" in roles  # this route refuses system items
     assert agent.unpriced and agent.cost == 0  # the plan, never the API's prices for the same model
-    assert agent.compact_at() == 800_000 and any(t.get("type") == "web_search" for t in body["tools"])
+    assert agent.compact_at() == 250_000 and any(t.get("type") == "web_search" for t in body["tools"])
     limit = b'{"error": {"code": "subscription_sharing_usage_limit_exceeded", "message": "Usage limit reached"}}'
     http["script"] = [urllib.error.HTTPError("u", 429, "limit", {}, io.BytesIO(limit))]
     assert agent.turn("again") == "error" and len(http["bodies"]) == 2  # no waiting: the limit won't clear in minutes
@@ -324,7 +324,7 @@ def test_a_plan_model_takes_its_gpt_models_settings_but_not_its_prices(ws, http)
     from mini.loop import model_config
     luna, sol = model_config("chatgpt/gpt-6-luna"), model_config("chatgpt/gpt-6.2-sol")
     assert luna["efforts"] == model_config("gpt-6-luna")["efforts"] and "max" in luna["efforts"]
-    assert sol["compact_at"] == model_config("gpt-6.2-sol")["compact_at"] == 800_000
+    assert sol["compact_at"] == model_config("gpt-6.2-sol")["compact_at"] == 250_000  # under OpenAI's 272K line
     assert "prices" not in luna and "prices_long" not in sol and luna["search"] == sol["search"] == 0
     assert luna["auth"] == "chatgpt" and "key" not in luna  # the plan's route, never the API key's
     chatgpt.save({**REGISTERED, "access_token": "at-1", "refresh_token": "rt-1", "expires_at": time.time() + 3600})

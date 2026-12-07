@@ -144,7 +144,7 @@ def test_usage_cost_and_web_search(ws, http):
 def test_past_272k_the_whole_request_bills_at_long_context_rates(ws, http):
     short, long = usage(inp=272_000, out=1000, cached=270_000), usage(inp=300_000, out=1000, cached=290_000)
     agent, _ = gpt(ws, http, [sse(msg("a"), u=short), sse(msg("b"), u=long)])
-    assert agent.compact_at() == 800_000  # Sol keeps more of its window before a summary
+    assert agent.compact_at() == 250_000  # under the 272K line, as every OpenAI model
     agent.turn("one")
     assert agent.cost == pytest.approx((2000 * 2 + 270_000 * 0.10 + 1000 * 10) / 1e6)  # at the line: standard rates
     before = agent.cost

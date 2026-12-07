@@ -219,7 +219,7 @@ def test_acp_edit_permission_slash_commands_and_replay_across_restart(tmp_path):
             sid = new.session_id
             assert new.modes.current_mode_id == new.config_options[0].current_value == "ask"
             commands = next(u for u in ui.updates if u.session_update == "available_commands_update")
-            assert {c.name for c in commands.available_commands} == {"goal", "compact", "effort", "context", "dream"}
+            assert {c.name for c in commands.available_commands} == {"goal", "compact", "autocompact", "effort", "context", "dream"}
             assert await prompt(agent, sid, "Please edit the draft.") == "end_turn"
             assert chunks(ui, "agent_thought_chunk") == ["Working it out"]
             assert chunks(ui) == ["I can edit this.", "Edited."]
@@ -363,6 +363,14 @@ def test_acp_mode_policy_and_editor_mcp_are_used_without_changing_frozen_tools(t
             assert any("FROM THE EDITOR" in c.content.text for c in final_call(ui, "mcp").content)
             assert [u.current_mode_id for u in ui.updates if u.session_update == "current_mode_update"] == ["yes"]
             assert [u.config_options[0].current_value for u in ui.updates if u.session_update == "config_option_update"] == ["judge"]
+            size = await agent.set_config_option(config_id="autocompact", session_id=sid, value="250000")
+            assert size.config_options[1].current_value == "250000"  # over the run's MINI_COMPACT_AT of 200000
+            assert "800000" in [o.value for o in size.config_options[1].options]  # Opus holds 872K
+            assert await prompt(agent, sid, "/autocompact 1M") == "end_turn"  # more than it holds
+            update = [u for u in ui.updates if u.session_update == "config_option_update"][-1]
+            assert update.config_options[1].current_value == "872000"
+            saved = json.loads((tmp_path / "home" / "models.json").read_text(encoding="utf-8"))
+            assert saved["models"]["claude-opus-5-5"] == {"compact_at": 872000}
         async with editor(tmp_path, "--permissions", "ask", notices=True) as (agent, ui):
             await agent.load_session(cwd=cwd, session_id=sid, mcp_servers=[])
             assert any(u.session_update == "notice" and "Frozen tools unavailable" in u.title for u in ui.updates)

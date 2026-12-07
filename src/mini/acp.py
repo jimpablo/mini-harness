@@ -15,7 +15,7 @@ from types import SimpleNamespace
 from acp import PROTOCOL_VERSION, RequestError, run_agent
 from acp import schema as wire
 
-from .cli import configure_model, session_command, set_permissions
+from .cli import autocompact, configure_model, session_command, set_permissions, tokens
 from .ext import MCPHub, find_skills
 from .loop import MAIN_MODEL, Agent, model_config, need_key
 from .session import Session
@@ -309,18 +309,26 @@ MODES = {"ask": "Ask", "judge": "Judge", "yes": "Yes"}
 SESSION_COMMANDS = {
     "/goal": "Start, resume, clear or show a goal",
     "/compact": "Summarize the conversation now",
+    "/autocompact": "Show or set when to summarize on this model: 250k, 1M or default",
     "/effort": "Show or change reasoning effort",
     "/context": "Show context and token usage",
     "/dream": "Review and tidy project memory",
 }
 
 
-def settings(mode):
+SIZES = (100_000, 150_000, 200_000, 250_000, 400_000, 800_000)  # the Auto-compact menu, up to what the model holds
+
+
+def settings(agent):
+    mode, now = agent.approver.selected, agent.compact_at()
+    sizes = sorted({n for n in SIZES if n <= agent.window - agent.cfg.get("max_output", 64_000)} | {now})
     return {
         "modes": wire.SessionModeState(current_mode_id=mode, available_modes=[
             wire.SessionMode(id=key, name=name) for key, name in MODES.items()]),
         "config_options": [wire.SessionConfigOptionSelect(id="mode", type="select", name="Permissions", category="mode",
-            current_value=mode, options=[wire.SessionConfigSelectOption(value=key, name=name) for key, name in MODES.items()])],
+            current_value=mode, options=[wire.SessionConfigSelectOption(value=key, name=name) for key, name in MODES.items()]),
+            wire.SessionConfigOptionSelect(id="autocompact", type="select", name="Auto-compact", current_value=str(now),
+            options=[wire.SessionConfigSelectOption(value=str(n), name=f"{n:,} tokens") for n in sizes])],
     }
 
 
@@ -413,7 +421,7 @@ class Editor:
         cwd = workspace(cwd)
         agent = await self.open(cwd, Session.create(cwd), mcp_servers, config_options)
         await self.announce(agent)
-        return wire.NewSessionResponse(session_id=agent.session.id, **settings(agent.approver.selected))
+        return wire.NewSessionResponse(session_id=agent.session.id, **settings(agent))
 
     async def load_session(self, cwd, session_id, mcp_servers=None, config_options=None, **kwargs):
         cwd = workspace(cwd)
@@ -429,7 +437,7 @@ class Editor:
             agent = await self.open(cwd, session, mcp_servers, config_options)
             await replay(agent)
             await self.announce(agent)
-            return wire.LoadSessionResponse(**settings(agent.approver.selected))
+            return wire.LoadSessionResponse(**settings(agent))
         finally:
             self.busy.pop(session_id)
 
@@ -441,16 +449,22 @@ class Editor:
     async def set_session_mode(self, session_id, mode_id, **kwargs):
         agent = self.get(session_id)
         self.select_mode(agent, mode_id)
-        await agent.ui.update(wire.ConfigOptionUpdate(config_options=settings(mode_id)["config_options"]))
+        await agent.ui.update(wire.ConfigOptionUpdate(config_options=settings(agent)["config_options"]))
         return wire.SetSessionModeResponse()
 
     async def set_config_option(self, config_id, session_id, value, **kwargs):
         agent = self.get(session_id)
-        if config_id != "mode":
+        if config_id == "autocompact":  # saved for the model, as /autocompact does
+            try:
+                autocompact(agent.model, tokens(str(value)), save=True)
+            except ValueError:
+                raise RequestError.invalid_params({"autocompact": value}) from None
+        elif config_id == "mode":
+            self.select_mode(agent, value)
+            await agent.ui.update(wire.CurrentModeUpdate(current_mode_id=value))
+        else:
             raise RequestError.invalid_params({"configId": config_id})
-        self.select_mode(agent, value)
-        await agent.ui.update(wire.CurrentModeUpdate(current_mode_id=value))
-        return wire.SetSessionConfigOptionResponse(config_options=settings(value)["config_options"])
+        return wire.SetSessionConfigOptionResponse(config_options=settings(agent)["config_options"])
 
     def select_mode(self, agent, value):
         if not isinstance(value, str) or value not in MODES:
@@ -514,6 +528,8 @@ def run_prompt(agent, text):
         if cmd in SESSION_COMMANDS:
             agent.session.append("acp_prompt", text=text)
             result = session_command(agent, cmd, rest.strip(), agent.ui.say, harness=True)
+            if cmd == "/autocompact":  # the editor's Auto-compact menu shows the new value
+                agent.ui.send(wire.ConfigOptionUpdate(config_options=settings(agent)["config_options"]))
             if isinstance(result, dict):
                 if result["status"] == "paused":
                     note = result["note"]

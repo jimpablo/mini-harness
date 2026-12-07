@@ -1,16 +1,17 @@
-"""Talking to it: a readline REPL with eleven slash commands, or headless with -p."""
+"""Talking to it: a readline REPL with twelve slash commands, or headless with -p."""
 import argparse
 import json
 import os
 import signal
 import sys
 import time
+from pathlib import Path
 
 import anthropic
 
 from . import chatgpt
 from .ext import MCPHub, find_skills
-from .loop import MAIN_MODEL, MODELS, Agent, other
+from .loop import AUTOCOMPACT, MAIN_MODEL, MODELS, Agent, model_config, other
 from .session import Session, list_sessions
 from .tools import CONTROL, Approver, approval, printable
 
@@ -23,6 +24,7 @@ HELP = """/new [model]         start a fresh session, on another model if given 
 /goal <objective>    work until done · /goal resume|clear|status
 /dream               review memory/: merge duplicates, drop what's stale
 /context            how full the context is, and what fills it
+/autocompact [tokens]  when to summarize on this model: 250k, 1M or default (saved)
 /compact · /exit     summarize the history now · quit (every message is already saved)"""
 
 
@@ -128,6 +130,46 @@ def configure_model(args, name):
         or args.prices}
     if any(v is not None for v in given.values()):
         MODELS[name] = {**MODELS.get(name, {}), **{k: v for k, v in given.items() if v is not None}}
+    if getattr(args, "autocompact", None) and (note := autocompact(name, args.autocompact, save=False)):
+        print(note, file=sys.stderr)
+
+
+def tokens(text):
+    """250000, 250k or 1M: a threshold in tokens, 10,000 or more."""
+    t = text.strip().lower().replace(",", "").replace("_", "")
+    try:
+        n = int(float(t[:-1] if t[-1:] in ("k", "m") else t) * {"k": 1_000, "m": 1_000_000}.get(t[-1:], 1))
+    except (ValueError, OverflowError):
+        n = 0
+    if n < 10_000:
+        raise ValueError(f"{text!r} isn't a number of tokens from 10k up, such as 250000, 250k or 1M")
+    return n
+
+
+def autocompact(model, n, save):
+    """Summarize the model's conversations at n tokens for the rest of this run, and with save from now on: n goes in
+    ~/.mini/models.json as its compact_at, or None takes that out. Returns a note if n was more than the model holds."""
+    cfg, note = model_config(model), ""
+    most = cfg["window"] - cfg.get("max_output", 64_000)  # the reply that crosses the line must still fit
+    if n and n > most:
+        n, note = most, (f"{model} holds {cfg['window']:,} tokens, up to {cfg.get('max_output', 64_000):,} of them "
+                         f"its reply, so it compacts at {most:,}")
+    AUTOCOMPACT.pop(model, None) if n is None else AUTOCOMPACT.update({model: n})
+    if save:
+        from .session import HOME  # looked up now, not at import: tests move it
+        path = HOME / "models.json"
+        mine = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+        entries = mine.setdefault("models", {})
+        entries[model] = {k: v for k, v in {**entries.get(model, {}), "compact_at": n}.items() if v is not None}
+        if not entries[model]:
+            del entries[model]
+        HOME.mkdir(parents=True, exist_ok=True)
+        path.with_suffix(".tmp").write_text(json.dumps(mine, indent=2) + "\n", encoding="utf-8")
+        os.replace(path.with_suffix(".tmp"), path)  # a crash mid-write leaves the old file whole
+        shipped = json.loads(Path(__file__).with_name("models.json").read_text(encoding="utf-8"))["models"]
+        n = n or shipped.get(model, {}).get("compact_at")  # in memory too, for new sessions in this run
+        MODELS[model] = {k: v for k, v in {**MODELS.get(model, {}), "compact_at": n}.items() if v is not None}
+    return note
 
 
 def approve_project_mcp(path, servers):
@@ -164,6 +206,8 @@ def main():
                    help="the endpoint's format: Anthropic Messages (default), OpenAI Responses, or Chat Completions")
     p.add_argument("--key-env", metavar="VAR", help="the environment variable that holds its key; leave it out for a server that needs none")
     p.add_argument("--window", type=int, help="its context window, in tokens")
+    p.add_argument("--autocompact", type=tokens, metavar="TOKENS", help="summarize the conversation at this many "
+                   "tokens, this run only: 250000, 250k or 1M (/autocompact saves it for the model)")
     p.add_argument("--prices", metavar="IN,OUT[,READ,WRITE]", help="$ per million tokens: input, output, cached input "
                    "read and written (default: input's); or \"reported\": what the provider bills, as OpenRouter reports it")
     p.add_argument("--permissions", choices=["ask", "judge", "yes"],
@@ -314,6 +358,14 @@ def session_command(agent, cmd, rest, say=print, harness=False):
         return agent.turn(DREAM, harness=harness)
     elif cmd == "/compact":
         agent.compact()
+    elif cmd == "/autocompact":
+        try:
+            note = rest and autocompact(agent.model, None if rest == "default" else tokens(rest), save=True)
+        except ValueError as e:
+            return say(str(e))
+        say((f"{note}\n" if note else "") + f"auto-compact at {agent.compact_at():,} tokens on {agent.model}" + (
+            ", its default" if rest == "default" else ", saved for this model" if rest else
+            " · /autocompact 250k, 1M or default"))
     elif cmd == "/goal":
         if rest in ("", "status"):
             return print_goal(agent.goal, say)
@@ -334,7 +386,7 @@ def command(agent, line, new):
     cwd = os.getcwd()
     if cmd == "/help":
         print(HELP)
-    elif cmd in ("/context", "/effort", "/dream", "/compact", "/goal"):
+    elif cmd in ("/context", "/effort", "/dream", "/compact", "/autocompact", "/goal"):
         session_command(agent, cmd, rest)
     elif cmd == "/new":
         agent = new(Session.create(cwd), rest or None)
