@@ -240,6 +240,27 @@ def test_failed_response_retries_only_server_errors(ws, http):
     assert agent.turn("again") == "error" and len(http["bodies"]) == 3
 
 
+def test_a_rate_limit_inside_the_stream_waits_like_a_429(ws, http, monkeypatch, capsys):
+    slept = []
+    monkeypatch.setattr(responses.time, "sleep", slept.append)
+    monkeypatch.setattr(loop.time, "sleep", slept.append)  # the loop's own tries would land here too
+
+    def limited(after):  # what OpenAI sent a bench session at its 4M tokens-a-minute cap, inside an HTTP 200
+        error = {"code": "rate_limit_exceeded", "message": f"Rate limit reached on tokens per min (TPM): Limit "
+                 f"4000000, Used 3863230, Requested 304504. Please try again in {after}. Visit https://x/rate-limits."}
+        return [f"data: {json.dumps({'type': 'response.failed', 'response': {'error': error}})}\n".encode()]
+    agent, ui = gpt(ws, http, [limited("2.517s"), limited("677ms"), limited("1m30s"), sse(msg("hi"))])
+    assert agent.turn("hi") == "end_turn" and agent.final_text() == "hi"
+    assert slept == [2.517, 1, 60] and not ui.warnings  # as asked, at least 1 s, at most a minute
+    assert len(http["bodies"]) == 4 and all(b == http["bodies"][0] for b in http["bodies"])
+    assert [m["role"] for m in agent.messages] == ["user", "assistant"]  # the refused tries left no trace
+    assert "rate-limited" in capsys.readouterr().err
+    slept.clear()
+    http["script"], before = [limited("1m") for _ in range(20)], len(http["bodies"])
+    assert agent.turn("again") == "error" and "rate_limit_exceeded" in ui.warnings[-1]
+    assert slept == [60] * 5 and len(http["bodies"]) - before == 6  # five minutes, and no 2, 4 and 8 s on top
+
+
 def test_compaction_asks_the_model_for_a_summary(ws, http):
     agent, _ = gpt(ws, http, [sse(msg("one")), sse(reasoning(), msg("SUMMARY: said one"))])
     agent.turn("hi")

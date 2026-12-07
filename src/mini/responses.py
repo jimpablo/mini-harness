@@ -100,9 +100,15 @@ def to_message(r, model) -> BetaMessage:
                                  content=blocks, stop_reason=stop, stop_sequence=None, usage=usage)
 
 
+class Limited(Exception):
+    """A rate limit that came inside a 200 stream, as OpenAI's does at its tokens-a-minute cap."""
+
+
 def failed(error) -> Exception:
     """A response that failed mid-stream: a busy or failing server is worth another try, anything else isn't."""
     code, msg = str(error.get("code") or error.get("type") or ""), f"{error.get('code')}: {error.get('message')}"
+    if "rate_limit" in code:
+        return Limited(msg)
     if any(w in code for w in ("server", "rate", "overload", "timeout")):
         return anthropic.APIConnectionError(message=msg, request=None)
     return RuntimeError(msg)
@@ -123,6 +129,26 @@ class Stream:
         return False
 
     def __iter__(self):
+        """A rate limit inside the stream gets the five minutes an HTTP 429 gets, as long as its message asks ("try
+        again in 2.517s"), then the same request goes again: the loop's 2, 4 and 8 s ended one of four sessions that
+        held one OpenAI key at its cap. After five minutes it gives up, without the loop's tries on top."""
+        waited = 0.0
+        while True:
+            try:
+                yield from self.events()
+                return
+            except Limited as e:
+                if waited >= 300:
+                    raise RuntimeError(str(e)) from None
+                said = re.search(r"try again in ((?:[\d.]+(?:ms|h|m|s))+)", str(e))
+                wait = min(max(seconds(said[1]), 1), 60) if said else 5
+                print(f"! rate-limited by {self.client.base_url}; waiting {wait:.0f}s", file=sys.stderr, flush=True)
+                time.sleep(wait)
+                waited += wait
+                self.r.close()
+                self.__enter__()  # sends it again
+
+    def events(self):
         """Server-sent events, mapped to the two deltas the loop shows. Every event is yielded, so the loop knows
         the stream started even when a reply has no text."""
         try:
@@ -215,7 +241,11 @@ def told(headers) -> float:
     after = headers.get("retry-after") or ""
     if after.replace(".", "", 1).isdigit():
         return max(float(after), 1)
-    unit = {"h": 3600, "m": 60, "s": 1, "ms": 0.001}
-    resets = [sum(float(n) * unit[u] for n, u in re.findall(r"(\d+(?:\.\d+)?)(ms|h|m|s)", headers.get(h) or ""))
-              for h in ("x-ratelimit-reset-tokens", "x-ratelimit-reset-requests")]
+    resets = [seconds(headers.get(h)) for h in ("x-ratelimit-reset-tokens", "x-ratelimit-reset-requests")]
     return max(max(resets), 1) if max(resets) else 0
+
+
+def seconds(text) -> float:
+    """OpenAI's durations: "1m30s", "6ms", "2.517s"."""
+    unit = {"h": 3600, "m": 60, "s": 1, "ms": 0.001}
+    return sum(float(n) * unit[u] for n, u in re.findall(r"(\d+(?:\.\d+)?)(ms|h|m|s)", text or ""))

@@ -5,7 +5,7 @@ import urllib.error
 
 import pytest
 
-from mini import chat, loop
+from mini import chat, loop, responses
 from mini.loop import Agent
 from mini.session import Session
 from mini.tools import Approver
@@ -141,6 +141,16 @@ def test_a_cut_off_stream_is_retried_and_done_alone_ends_a_reply(ws, http, monke
     agent, _ = run(ws, http, monkeypatch, [cut, chunks({"content": "whole"}, finish=None)])  # [DONE] only: complete
     assert agent.turn("hi") == "end_turn" and agent.final_text() == "whole" and len(http["bodies"]) == 2
     assert len(agent.messages) == 2  # the broken attempt left nothing in the transcript
+
+
+def test_a_rate_limit_mid_stream_is_waited_out_and_sent_again(ws, http, monkeypatch):
+    slept = []
+    monkeypatch.setattr(responses.time, "sleep", slept.append)
+    err = [b'data: {"error": {"code": "rate_limit_exceeded", "message": "Please try again in 3s."}}\n\n']
+    part = chunks({"content": "par"}, finish=None, done=False)[:1] + err  # a partial reply, then the limit
+    agent, _ = run(ws, http, monkeypatch, [part, chunks({"content": "whole"})])
+    assert agent.turn("hi") == "end_turn" and agent.final_text() == "whole" and slept == [3]
+    assert len(http["bodies"]) == 2 and http["bodies"][0] == http["bodies"][1]
 
 
 def test_an_error_mid_stream_stops_the_turn_cleanly(ws, http, monkeypatch):

@@ -127,7 +127,7 @@ class Stream(responses.Stream):
         self.msg, self.finish, self.usage, self.model, self.done = {}, None, None, self.kw["model"], False
         return self
 
-    def __iter__(self):
+    def events(self):  # the rate-limit waits are responses.Stream's __iter__
         try:
             for line in self.r:
                 data = line[5:].strip() if line.startswith(b"data:") else b""
