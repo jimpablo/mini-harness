@@ -8,6 +8,7 @@ import time
 
 import anthropic
 
+from . import chatgpt
 from .ext import MCPHub, find_skills
 from .loop import MAIN_MODEL, MODELS, Agent, other
 from .session import Session, list_sessions
@@ -149,6 +150,8 @@ def approve_project_mcp(path, servers):
 
 def main():
     p = argparse.ArgumentParser(prog="mini", description="A minimal agent harness.")
+    p.add_argument("action", nargs="?", choices=["login", "logout"],
+                   help="sign in to ChatGPT, so chatgpt/ models run on your ChatGPT plan; or sign out")
     p.add_argument("-p", "--prompt", help="run one prompt headless and print the answer")
     p.add_argument("--acp", action="store_true", help="serve the Agent Client Protocol on stdio")
     p.add_argument("-c", "--continue", dest="cont", action="store_true", help="continue the latest session")
@@ -187,6 +190,11 @@ def main():
                 k.SetConsoleMode(h, mode.value | 0x4)  # ENABLE_VIRTUAL_TERMINAL_PROCESSING
     for s in (sys.stdout, sys.stderr):  # a pipe on Windows defaults to the locale's code page, which can't print →
         s.reconfigure(encoding="utf-8", errors="replace")
+    if args.action:  # mini login, mini logout
+        try:
+            return getattr(chatgpt, args.action)()
+        except (RuntimeError, anthropic.APIConnectionError, KeyboardInterrupt) as e:
+            sys.exit(f"ChatGPT sign-in: {str(e) or 'cancelled'}")
     if args.acp:
         with os.fdopen(os.dup(1), "wb") as output:
             os.dup2(2, 1)  # Keep the wire private before importing the SDK or launching any children.
@@ -265,7 +273,8 @@ def repl(agent, new):
         import readline  # noqa: F401  (line editing and history)
     except ImportError:
         pass
-    print(f"{DIM}mini · {agent.model} · permissions {agent.approver.mode} · session {agent.session.id} · /help for commands{OFF}")
+    plan = f" · Using ChatGPT plan (manage usage: {chatgpt.USAGE})" if agent.cfg.get("auth") == "chatgpt" else ""
+    print(f"{DIM}mini · {agent.model}{plan} · permissions {agent.approver.mode} · session {agent.session.id} · /help for commands{OFF}")
     while True:
         try:
             line = input(f"\n{CYA}›{OFF} ").strip()

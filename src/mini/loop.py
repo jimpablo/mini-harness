@@ -20,7 +20,7 @@ from pathlib import Path
 
 import anthropic
 
-from . import chat, responses
+from . import chat, chatgpt, responses
 from .context import build_system
 from .session import HOME, Session
 from .tools import CONTROL, SCHEMAS, WEB_SEARCH, LocalTools, ToolError, approval, run_shell, schema, truncate
@@ -151,6 +151,8 @@ def need_key(model, client):
     if cfg and (key and not os.environ.get(key) or sdk and "ANTHROPIC_CUSTOM_HEADERS" in os.environ):
         raise RuntimeError(f"{model} needs {key or 'no key'} set and ANTHROPIC_CUSTOM_HEADERS unset (the SDK sends "
                            "those anywhere).")
+    if cfg and cfg.get("auth") == "chatgpt" and not chatgpt.load().get("refresh_token"):
+        raise RuntimeError(chatgpt.LOGIN)
     if not cfg and not (os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("ANTHROPIC_AUTH_TOKEN")):
         raise RuntimeError(f"{model} needs ANTHROPIC_API_KEY set (README: Keys).")
 
@@ -242,6 +244,8 @@ class Agent:
     def model_client(cfg):
         if "base_url" not in cfg:
             return anthropic.Anthropic()
+        if cfg.get("auth") == "chatgpt":  # the user's ChatGPT plan, not a key
+            return chatgpt.Client(cfg["base_url"])
         key = cfg.get("key") and os.environ[cfg["key"]]  # a local server may need none
         if cfg.get("api") in ("responses", "chat"):
             return (responses if cfg["api"] == "responses" else chat).Client(cfg["base_url"], key)

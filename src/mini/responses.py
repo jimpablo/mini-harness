@@ -109,7 +109,7 @@ def failed(error) -> Exception:
     code, msg = str(error.get("code") or error.get("type") or ""), f"{error.get('code')}: {error.get('message')}"
     if "rate_limit" in code:
         return Limited(msg)
-    if any(w in code for w in ("server", "rate", "overload", "timeout")):
+    if any(w in code for w in ("server", "rate", "overload", "timeout", "unavailable")):
         return anthropic.APIConnectionError(message=msg, request=None)
     return RuntimeError(msg)
 
@@ -209,7 +209,7 @@ class Client:
         """Like the Anthropic SDK, try twice more when the server is failing, 2 and 8 s apart, then give up. A rate
         limit gets five minutes, since a per-minute limit clears within the minute (8 sessions on one OpenAI key
         passed its 4M tokens a minute in 2 minutes, and 2 + 8 s ended 3 of the 4 mini ones). Out of credit is a 429
-        too, and waiting doesn't fix it."""
+        too, and so is a ChatGPT plan's usage limit: waiting fixes neither."""
         tries, waited = 0, 0.0
         while True:
             req = urllib.request.Request(self.base_url + self.path, json.dumps(body).encode(), {
@@ -221,7 +221,7 @@ class Client:
                 if e.code == 400 and "summar" in detail.lower() and body.get("reasoning", {}).pop("summary", None):
                     self.summaries = False  # this request and the rest go without; the reasoning itself still returns
                     return self.send(body)  # with the retries it had: the summary can be dropped only once
-                limited = e.code == 429 and "insufficient_quota" not in detail
+                limited = e.code == 429 and not any(w in detail for w in ("insufficient_quota", "usage_limit_exceeded"))
                 if not (limited and waited < 300 or e.code >= 500 and tries < 2):
                     raise RuntimeError(f"HTTP {e.code} from {self.base_url}: {detail}") from None
                 wait = min(told(e.headers) or (2 ** (tries + 1) if limited else (2, 8)[tries]), 60)

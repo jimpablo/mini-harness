@@ -3,9 +3,9 @@
 
 # mini
 
-An agent harness built for teaching: a core of about 1,700 lines of Python and three dependencies, small enough to read in one sitting.
+An agent harness built for teaching: a core of about 1,400 lines of Python and three dependencies, small enough to read in one sitting.
 
-Other minimal harnesses exist, but none has goal mode, permissions, skills and MCP servers. I wanted a fully working one to explain how a harness is built, down to Anthropic's server-side compaction. That's why it's built around Claude's API. It also runs other models: GPT, Grok, DeepSeek, Gemini, popular OpenRouter models and local Ollama models by name, and any other model through Anthropic's Messages format, OpenAI's Responses format or Chat Completions, from Gemini and OpenRouter to Ollama on your own machine ([Models](#models)).
+Other minimal harnesses exist, but none has goal mode, permissions, skills and MCP servers. I wanted a fully working one to explain how a harness is built, down to Anthropic's server-side compaction. That's why it's built around Claude's API. It also runs other models: GPT (with an API key or on your ChatGPT plan), Grok, DeepSeek, Gemini, popular OpenRouter models and local Ollama models by name, and any other model through Anthropic's Messages format, OpenAI's Responses format or Chat Completions, from Gemini and OpenRouter to Ollama on your own machine ([Models](#models)).
 
 It has a tool loop, five local tools plus web search, sessions you can resume, compaction, Agent Skills, MCP servers, subagents, a `/goal` mode with an independent reviewer, permission prompts with an optional AI judge, and memory kept in markdown files. It runs in a terminal, or inside an editor such as Zed over the Agent Client Protocol.
 
@@ -31,7 +31,7 @@ As of November 2026; the ACP row and Freehand, December 2026. Pi is built to be 
 
 | | **Mini Harness** | mini-swe-agent | nanocode | Freehand | Pi | Codex CLI | Claude Code |
 |---|---|---|---|---|---|---|---|
-| Code | ~1,700 + ~850 lines (Python: core + Responses, Chat Completions and ACP adapters) | ~4,000 lines (Python) | ~220 lines (one Python file) | ~31K lines (Python + web UI; runtime alone ~4,400) | ~115K lines (TypeScript; loop alone ~1,800) | ~1.4M lines (Rust) |  |
+| Code | ~1,400 + ~1,350 lines (Python: core + terminal and editor front ends, Responses and Chat Completions adapters, ChatGPT sign-in) | ~4,000 lines (Python) | ~220 lines (one Python file) | ~31K lines (Python + web UI; runtime alone ~4,400) | ~115K lines (TypeScript; loop alone ~1,800) | ~1.4M lines (Rust) |  |
 | Dependencies | 3 (anthropic, mcp, agent-client-protocol) | 14 (litellm, pydantic, textual...) | 0 (standard library) | 3 (anthropic, rich, prompt_toolkit) | 22 (5 are its own packages) | 77 (52 are its own crates) |  |
 | Tools | 5 + web search (+ subagent, ask user, goal done) | bash only | 6 | bash only (the model edits its own transcript) | 4 (+6 optional) | many | many |
 | Sessions | yes | no | no | yes, branching | yes, branching | yes, branching | yes, branching |
@@ -125,6 +125,8 @@ setx OPENROUTER_API_KEY "sk-or-..."
 ```
 
 Any other provider's key goes in a variable you name, and `--key-env` tells mini which ([Models](#models)). A model whose key is missing refuses to start and says which variable to set. Keys never go on the command line or in a config file.
+
+**No OpenAI key? Use your ChatGPT plan.** `mini login` opens your browser to continue with ChatGPT. Once you allow mini to use your plan, models named `chatgpt/...` run on it: `mini --model chatgpt/gpt-6.2-sol`. `mini logout` signs out. Details under [On a ChatGPT plan](#on-a-chatgpt-plan).
 
 ## First run
 
@@ -226,6 +228,7 @@ Use the full path to the mini executable if Zed can't find it on its PATH. Model
 |---|---|---|---|
 | Anthropic | `ANTHROPIC_API_KEY` | `claude-...` | `claude-opus-5-5` (the default), `claude-sonnet-5-5`, `claude-haiku-5-5`, `claude-opus-5`, `claude-opus-4-8`, `claude-sonnet-5` |
 | OpenAI | `OPENAI_API_KEY` | `gpt-...` | `gpt-6.2-sol`, `gpt-6-luna` |
+| OpenAI, on your ChatGPT plan | none: `mini login` | `chatgpt/...` | none: requests count against your plan |
 | xAI | `XAI_API_KEY` | `grok-...` | `grok-4.7` |
 | DeepSeek | `DEEPSEEK_API_KEY` | `deepseek-...` | `deepseek-flash`, `deepseek-v4-pro` |
 | Google | `GEMINI_API_KEY` | `gemini-...` | `gemini-4-neon`, `gemini-4-hydrogen` |
@@ -319,6 +322,7 @@ The last column says what a model from another provider gets when a field is lef
 | `base_url` | The provider's endpoint. An entry with one is another provider's model | Claude |
 | `api` | `messages`, `responses` or `chat` | `messages` |
 | `key` | The name of the environment variable that holds the key, never the key itself | no key sent |
+| `auth` | `chatgpt`: no key; requests run on the ChatGPT plan you signed in to with `mini login` ([On a ChatGPT plan](#on-a-chatgpt-plan)) | |
 | `window` | Context window in tokens (shown by `/context`) | 128,000, an assumption |
 | `compact_at` | Input tokens at which the conversation is summarized; keep it well below `window`. `MINI_COMPACT_AT` overrides it | ¾ of `window`, at most 200,000 |
 | `max_output` | Most tokens one response may have, thinking included; mini asks for that much | ¼ of `window`, at most 64,000 (Claude: 64,000) |
@@ -336,10 +340,17 @@ The last column says what a model from another provider gets when a field is lef
 
 **The Responses format** goes through [`src/mini/responses.py`](src/mini/responses.py), which translates each request and reply and isn't counted in the core. The transcript stays in Anthropic's format, and each block also keeps the item the API returned. That item goes back unchanged on the next request, encrypted reasoning included. So nothing is stored at OpenAI or xAI (`store: false`), and the history stays append-only. Web search is the provider's own tool; mini counts the searches the provider reports billing (OpenAI doesn't charge for opening a page, xAI does). A refusal is shown as it streams, and the turn stops. GPT and Grok don't hold the model to the tool schemas, so `edit` refuses a `replace_all` that isn't true or false. Here and in the Chat Completions format below, a rate limit is waited out for up to five minutes, as long as the server says, since a per-minute limit clears within the minute. That holds for an HTTP 429 (`retry-after`, or OpenAI's `x-ratelimit-reset-*`) and for a rate limit that comes inside the stream, as OpenAI's can at its tokens-a-minute cap (its "try again in 2.5s"); a 429 for running out of credit ends the request at once.
 
+### On a ChatGPT plan
+
+OpenAI lets open-source apps that run on your own machine use your ChatGPT plan instead of an API key ([Sign in with ChatGPT](https://developers.openai.com/siwc/token-sharing-open-source)), and [`src/mini/chatgpt.py`](src/mini/chatgpt.py) does that, outside the core count and with the standard library alone. The first `mini login` registers mini with your ChatGPT account and workspace: the browser shows what mini asks for, and you can rename it before you allow it. Later sign-ins reuse that registration. mini keeps the sign-in in `~/.mini/chatgpt.json`, readable only by you (on Windows, by your user profile's permissions), and refreshes it each hour, one mini at a time, since each refresh replaces the token the others hold. `mini logout` revokes it at OpenAI; to disconnect mini for good, use ChatGPT's settings.
+
+A `chatgpt/` model is the same GPT model on the same Responses endpoint, with the settings of the `gpt-` model of the same name (GPT-6.2 Sol still summarizes at 800,000). Two things differ, because this route refuses them: there's no output cap, and mini's notes go as developer messages instead of system ones. The requests count against your plan, not dollars: `--json` reports `"cost": null` and `--budget` refuses to start. On Plus, the five-hour limit is shared with Codex and every other app on your plan. When a limit is reached, the request stops at once with a link to [ChatGPT's usage settings](https://chatgpt.com/settings/usage), where you see the usage and manage mini's access to your plan; waiting a few minutes, as for a rate limit, wouldn't clear it. Web search depends on your workspace's policy; if it refuses the tool, `MINI_NO_WEB=1` leaves it out. mini signs in one ChatGPT account at a time: to switch, delete `~/.mini/chatgpt.json` and sign in again. Sign in on the machine that runs mini, since the browser returns to a port on `127.0.0.1` there. An editor session uses the sign-in a terminal made.
+
 **The Chat Completions format** goes through [`src/mini/chat.py`](src/mini/chat.py), also outside the core count. A reply streams in pieces. mini puts it back together, keeps the whole message with the reply's first block, and sends it back unchanged on the next request. Whatever the provider added travels with it, such as reasoning or Gemini's thought signatures, which Gemini 3 and 4 require back during tool calls. mini's notes during a session go as user text, because many local models' chat templates refuse a second system message. This format has no web search, since every provider names that tool differently. If the server reports no token counts, mini estimates them at about four characters a token, so compaction still happens. OpenAI's newest models take tools over Chat Completions only in limited cases, so the shipped `gpt-*` entry uses Responses.
 
 ## How it works
 
+- **What counts as the core.** `loop.py`, `tools.py`, `session.py`, `context.py` and `ext.py`: the loop, the tools, sessions, the prompt, skills and MCP, about 1,400 lines without blanks, comments and docstrings. What connects it to you and to the models is counted apart, another ~1,350: the terminal and editor front ends (`cli.py`, `acp.py`), the Responses and Chat Completions translations (`responses.py`, `chat.py`), and ChatGPT sign-in (`chatgpt.py`).
 - **The loop.** Send the conversation, stream the reply, run the tools the model asked for, send the results back, repeat until it stops asking. A reply that fails partway (overloaded, rate-limited, a server or network error) is tried again up to three times. A reply cut off at the output limit, or one with no text and no tool call (some models return only their reasoning mid-task), gets a short note asking the model to go on, up to twice in a row, so a headless run doesn't end there. The rest is bookkeeping around that loop.
 - **Append-only transcript.** The system prompt and tool list are frozen at session start; nothing already sent is ever edited. Current Claude models bind thinking blocks to everything before them, so an edit would break the conversation. Later instructions are appended as system messages.
 - **Sessions.** One JSONL file per conversation under `~/.mini/sessions/<project>/`. Resuming means reading it back; a crash mid-tool is repaired on resume, by appending.

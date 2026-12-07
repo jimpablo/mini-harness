@@ -400,7 +400,7 @@ class LocalTools:
 
     # Files that usually hold keys or passwords, and folders of them. Templates (.env.example) are fine.
     SECRET = re.compile(r"^\.env(?!\.(example|sample|template)$)|\.(pem|key|p12|pfx|jks|keystore)$|^id_(rsa|dsa|ecdsa|ed25519)"
-                        r"|^(\.netrc|\.npmrc|\.pypirc|\.git-credentials|credentials(\.json)?|secrets?\.(json|ya?ml|toml))$")
+                        r"|^(\.netrc|\.npmrc|\.pypirc|\.git-credentials|credentials(\.json)?|chatgpt\.json|secrets?\.(json|ya?ml|toml))$")
     SECRET_DIRS = {".ssh", ".aws", ".gnupg", ".kube", ".docker", ".azure", "gcloud"}
 
     def _secret(self, path: Path) -> bool:
