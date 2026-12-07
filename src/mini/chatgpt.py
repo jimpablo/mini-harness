@@ -58,8 +58,9 @@ def save(record):
     as they do Codex's own sign-in)."""
     path().parent.mkdir(parents=True, exist_ok=True)
     tmp = path().with_name(f"chatgpt.{secrets.token_hex(4)}.tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     try:
-        with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="utf-8") as f:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(record, f, indent=1)
         os.replace(tmp, path())
     except BaseException:  # never leave tokens behind in a file nobody tidies up

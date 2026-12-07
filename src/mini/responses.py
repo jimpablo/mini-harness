@@ -171,7 +171,7 @@ class Stream:
                     raise failed((ev.get("response") or {}).get("error") or ev.get("error") or ev)
                 else:
                     if t == "response.output_item.done":
-                        self.items[ev["output_index"]] = ev["item"]
+                        self.items[ev.get("output_index", len(self.items))] = ev["item"]
                     if t in ("response.completed", "response.incomplete"):
                         self.final = ev["response"]
                     yield SimpleNamespace(type=t)

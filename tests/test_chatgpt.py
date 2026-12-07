@@ -280,6 +280,23 @@ def test_a_resumed_session_refuses_another_model_rather_than_ignoring_it(ws, htt
     assert len(http["bodies"]) == 1
 
 
+def test_an_editor_moved_onto_the_plan_refuses_a_thread_that_runs_on_a_key(ws, http):
+    from types import SimpleNamespace
+    from mini import acp
+    from test_responses import MODEL, gpt
+    agent, ui = gpt(ws, http, [sse(msg("hi"))])
+    assert agent.turn("hi") == "end_turn"
+
+    def build(model):
+        args = SimpleNamespace(model=model, prices=None, base_url=None, api=None, key_env=None, window=None)
+        return acp.Editor(args).build(str(ws), agent.session, [], "ask")
+    with pytest.raises(RuntimeError, match=f"runs on {MODEL}, not on your ChatGPT plan"):  # the editor shows no model
+        build("chatgpt/gpt-6.2-sol")
+    model, _, hub = build("gpt-6.1-sol")  # another model on a key: the thread goes on on its own, as before
+    hub.close()
+    assert model == MODEL and len(http["bodies"]) == 1
+
+
 def plan_sse(*items):
     """A stream as a ChatGPT plan sends it: each item as it finishes, and a final response without the list."""
     lines = sse()  # created, then completed with "output": []
