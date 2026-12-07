@@ -259,6 +259,10 @@ def test_a_rate_limit_inside_the_stream_waits_like_a_429(ws, http, monkeypatch, 
     http["script"], before = [limited("1m") for _ in range(20)], len(http["bodies"])
     assert agent.turn("again") == "error" and "rate_limit_exceeded" in ui.warnings[-1]
     assert slept == [60] * 5 and len(http["bodies"]) - before == 6  # five minutes, and no 2, 4 and 8 s on top
+    slept.clear()
+    http["script"] = [limited("2s"), sse(msg("SUMMARY: said hi"))]
+    assert agent.compact() and slept == [2]  # the summary request too: it had no retry at all, and a bench leg
+    # ran on uncompacted past its threshold
 
 
 def test_compaction_asks_the_model_for_a_summary(ws, http):

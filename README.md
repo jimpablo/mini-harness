@@ -3,7 +3,7 @@
 
 # mini
 
-An agent harness built for teaching: a core of about 1,690 lines of Python and three dependencies, small enough to read in one sitting.
+An agent harness built for teaching: a core of about 1,700 lines of Python and three dependencies, small enough to read in one sitting.
 
 Other minimal harnesses exist, but none has goal mode, permissions, skills and MCP servers. I wanted a fully working one to explain how a harness is built, down to Anthropic's server-side compaction. That's why it's built around Claude's API. It also runs other models: GPT, Grok, DeepSeek, Gemini, popular OpenRouter models and local Ollama models by name, and any other model through Anthropic's Messages format, OpenAI's Responses format or Chat Completions, from Gemini and OpenRouter to Ollama on your own machine ([Models](#models)).
 
@@ -31,7 +31,7 @@ As of November 2026; the ACP row and Freehand, December 2026. Pi is built to be 
 
 | | **Mini Harness** | mini-swe-agent | nanocode | Freehand | Pi | Codex CLI | Claude Code |
 |---|---|---|---|---|---|---|---|
-| Code | ~1,690 + ~810 lines (Python: core + Responses, Chat Completions and ACP adapters) | ~4,000 lines (Python) | ~220 lines (one Python file) | ~31K lines (Python + web UI; runtime alone ~4,400) | ~115K lines (TypeScript; loop alone ~1,800) | ~1.4M lines (Rust) |  |
+| Code | ~1,700 + ~850 lines (Python: core + Responses, Chat Completions and ACP adapters) | ~4,000 lines (Python) | ~220 lines (one Python file) | ~31K lines (Python + web UI; runtime alone ~4,400) | ~115K lines (TypeScript; loop alone ~1,800) | ~1.4M lines (Rust) |  |
 | Dependencies | 3 (anthropic, mcp, agent-client-protocol) | 14 (litellm, pydantic, textual...) | 0 (standard library) | 3 (anthropic, rich, prompt_toolkit) | 22 (5 are its own packages) | 77 (52 are its own crates) |  |
 | Tools | 5 + web search (+ subagent, ask user, goal done) | bash only | 6 | bash only (the model edits its own transcript) | 4 (+6 optional) | many | many |
 | Sessions | yes | no | no | yes, branching | yes, branching | yes, branching | yes, branching |
