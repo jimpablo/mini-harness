@@ -221,24 +221,25 @@ def token() -> str:
 def logout():
     """Revoke the refresh token at OpenAI, then forget the tokens. The registration and host ID stay for the next
     sign-in, as OpenAI asks."""
-    rec = load()
-    if not rec.get("refresh_token"):
-        return print("Not signed in to ChatGPT.", file=sys.stderr)
-    revoked = False
-    for wait in (1, 2, 4, None):  # OpenAI asks for retries while the token is still at hand
-        try:
-            end = call(f"{ISSUER}/.well-known/openid-configuration")["revocation_endpoint"]
-            call(end, {"token": rec["refresh_token"], "token_type_hint": "refresh_token", "client_id": rec["client_id"]})
-            revoked = True
-            break
-        except anthropic.APIConnectionError:
-            if wait:
-                time.sleep(wait)
-        except (Refused, KeyError, ValueError):
-            break
-    save({k: v for k, v in rec.items() if k not in TOKENS})
-    print("Signed out of ChatGPT." if revoked else "Signed out here, but OpenAI didn't confirm it. To be sure, "
-          "disconnect mini in ChatGPT's settings.", file=sys.stderr)
+    with locked():  # not while another mini is replacing the tokens it would revoke
+        rec = load()
+        if not rec.get("refresh_token"):
+            return print("Not signed in to ChatGPT.", file=sys.stderr)
+        revoked = False
+        for wait in (1, 2, 4, None):  # OpenAI asks for retries while the token is still at hand
+            try:
+                end = call(f"{ISSUER}/.well-known/openid-configuration")["revocation_endpoint"]
+                call(end, {"token": rec["refresh_token"], "token_type_hint": "refresh_token", "client_id": rec["client_id"]})
+                revoked = True
+                break
+            except anthropic.APIConnectionError:
+                if wait:
+                    time.sleep(wait)
+            except (Refused, KeyError, ValueError):
+                break
+        save({k: v for k, v in rec.items() if k not in TOKENS})
+        print("Signed out of ChatGPT." if revoked else "Signed out here, but OpenAI didn't confirm it. To be sure, "
+              "disconnect mini in ChatGPT's settings.", file=sys.stderr)
 
 
 class Stream(responses.Stream):
@@ -254,6 +255,8 @@ class Client(responses.Client):
     stream_class = Stream
 
     def send(self, body):
+        if self.base_url != RESOURCE:  # models.json or --base-url may point the model elsewhere: never with this token
+            raise RuntimeError(f"chatgpt/ models run on {RESOURCE} alone, not {self.base_url}.")
         self.api_key = token()
         body = {**{k: v for k, v in body.items() if k != "max_output_tokens"},  # this route refuses an output cap
                 "model": body["model"].removeprefix("chatgpt/"),  # and system items: mini's notes go as developer

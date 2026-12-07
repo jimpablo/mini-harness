@@ -218,6 +218,8 @@ def main():
         if not session:
             sys.exit("No session found.")
     meta = next((e for e in session.events() if e["kind"] == "meta"), {}) if session else {}
+    if meta and args.model and args.model != meta["model"]:  # ignoring it could bill a key instead of a plan, or back
+        sys.exit(f"That session runs on {meta['model']}, and a session keeps its model: leave out --model, or start a new one.")
     configure_model(args, meta.get("model") or args.model or MAIN_MODEL)
 
     def new(s, model=None):
@@ -348,7 +350,7 @@ def command(agent, line, new):
             print("No session found.")
             return agent
         agent = new(s)
-        print(f"{DIM}resumed {agent.session.id} ({len(agent.messages)} messages){OFF}")
+        print(f"{DIM}resumed {agent.session.id} on {agent.model} ({len(agent.messages)} messages){OFF}")
         if agent.goal:
             print_goal(agent.goal)
     elif cmd == "/permissions":

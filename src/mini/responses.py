@@ -100,6 +100,9 @@ def to_message(r, model) -> BetaMessage:
                                  content=blocks, stop_reason=stop, stop_sequence=None, usage=usage)
 
 
+UNAVAILABLE = ("subscription_sharing_usage_unavailable", "subscription_sharing_user_unavailable")  # ChatGPT plans: retry
+
+
 class Limited(Exception):
     """A rate limit that came inside a 200 stream, as OpenAI's does at its tokens-a-minute cap."""
 
@@ -109,7 +112,7 @@ def failed(error) -> Exception:
     code, msg = str(error.get("code") or error.get("type") or ""), f"{error.get('code')}: {error.get('message')}"
     if "rate_limit" in code:
         return Limited(msg)
-    if any(w in code for w in ("server", "rate", "overload", "timeout", "unavailable")):
+    if any(w in code for w in ("server", "rate", "overload", "timeout")) or code in UNAVAILABLE:
         return anthropic.APIConnectionError(message=msg, request=None)
     return RuntimeError(msg)
 
@@ -221,7 +224,7 @@ class Client:
                 if e.code == 400 and "summar" in detail.lower() and body.get("reasoning", {}).pop("summary", None):
                     self.summaries = False  # this request and the rest go without; the reasoning itself still returns
                     return self.send(body)  # with the retries it had: the summary can be dropped only once
-                limited = e.code == 429 and not any(w in detail for w in ("insufficient_quota", "usage_limit_exceeded"))
+                limited = e.code == 429 and not any(w in detail for w in ("insufficient_quota", "subscription_sharing_usage_limit_exceeded"))
                 if not (limited and waited < 300 or e.code >= 500 and tries < 2):
                     raise RuntimeError(f"HTTP {e.code} from {self.base_url}: {detail}") from None
                 wait = min(told(e.headers) or (2 ** (tries + 1) if limited else (2, 8)[tries]), 60)

@@ -170,7 +170,7 @@ Ctrl-C stops the current turn and keeps the session valid.
 |---|---|
 | `-p "..."` | Run one prompt headless and print the answer (`--json` for one JSON line with status and cost) |
 | `--acp` | Let an editor launch mini over the Agent Client Protocol |
-| `-c` / `-r <id>` | Continue the latest session, or resume one |
+| `-c` / `-r <id>` | Continue the latest session, or resume one, on the model it started with (another `--model` is refused) |
 | `--model`, `--effort` | Model (default: `main` in `models.json`) and effort (default `high`, or the nearest level the model takes). Subagents and the `/goal` reviewer work at the same effort or `medium`, whichever is lower (a model without `medium`: the same effort); `--models` lists the models mini knows |
 | `--base-url`, `--api`, `--key-env` | Where a model mini doesn't know runs, which format it speaks (`messages`, `responses` or `chat`) and which variable holds its key ([Models](#models)) |
 | `--window 64000`, `--prices 1.25,10` | The model's context window, and its prices in dollars per million tokens: input, output, then optionally cached input read and written. `--prices reported` takes the cost the provider reports with each reply (OpenRouter) |

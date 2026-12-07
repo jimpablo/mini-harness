@@ -250,3 +250,31 @@ def test_mini_login_and_logout_commands(ws, monkeypatch):
 def test_the_sign_in_file_counts_as_a_secret(ws):
     from mini.tools import LocalTools
     assert LocalTools(ws, Approver(auto=True))._secret(chatgpt.path())  # Jev never approves reading it: you decide
+
+
+def test_the_plan_token_goes_to_openai_alone(ws, http, monkeypatch):
+    from mini.loop import MODELS
+    chatgpt.save({**REGISTERED, "access_token": "at-1", "refresh_token": "rt-1", "expires_at": time.time() + 3600})
+    # ~/.mini/models.json merges per field: a family pointed at a proxy keeps the plan's sign-in
+    monkeypatch.setitem(MODELS, "chatgpt/*", {**MODELS["chatgpt/*"], "base_url": "https://proxy.example/v1"})
+    ui = QuietUI()
+    agent = Agent(str(ws), Session.create(str(ws)), ui, Approver(auto=True), model="chatgpt/gpt-6.2-sol")
+    assert agent.turn("hi") == "error" and not http["bodies"] and "api.openai.com" in ui.warnings[-1]
+
+
+def test_other_providers_limits_and_errors_are_handled_as_before(ws, http):
+    from test_responses import gpt
+    quota = b'{"error": {"code": "usage_limit_exceeded", "message": "per minute"}}'
+    agent, ui = gpt(ws, http, [urllib.error.HTTPError("u", 429, "limit", {}, io.BytesIO(quota)), sse(msg("hi"))])
+    assert agent.turn("hi") == "end_turn" and len(http["bodies"]) == 2  # waited out: only a plan's limit isn't
+    assert type(responses.failed({"code": "model_unavailable", "message": "m"})) is RuntimeError  # not tried again
+
+
+def test_a_resumed_session_refuses_another_model_rather_than_ignoring_it(ws, http, monkeypatch):
+    from test_responses import MODEL, gpt
+    agent, ui = gpt(ws, http, [sse(msg("hi"))])
+    assert agent.turn("hi") == "end_turn"
+    monkeypatch.setattr(sys, "argv", ["mini", "-c", "--model", "chatgpt/gpt-6.2-sol", "-p", "go on"])
+    with pytest.raises(SystemExit, match=f"runs on {MODEL}"):  # else it went on billing the key
+        cli.main()
+    assert len(http["bodies"]) == 1
