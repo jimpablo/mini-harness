@@ -343,7 +343,10 @@ class Approver:
             self.reason += (" Nobody can approve it in this run, so it was denied. Don't get the same effect another way; "
                             "if the task needs it, say so in your final answer (the user can rerun with --allow).")
             return False
-        return self.ask(kind, detail)
+        if self.ask(kind, detail):
+            return True
+        self.reason = self.reason or " The user said no."  # the error starts "Denied": this says who
+        return False
 
     def ask(self, kind, detail):
         # Every row carries a marker content can't fake, and nothing taller than a screen is shown at all.
@@ -456,7 +459,7 @@ class LocalTools:
     def read(self, path: str, offset: int = 1, limit: int = 2000) -> str | list:
         p = self._path(path)
         if self._private(p) and not self.approver.ok("read", str(p), secret=self._secret(p)):
-            raise ToolError("User denied this read (outside the project, or a file that may hold secrets)."
+            raise ToolError("Denied this read (outside the project, or a file that may hold secrets)."
                             + self.approver.reason)
         if p.is_dir():
             return "\n".join(sorted(x.name + ("/" if x.is_dir() else "") for x in p.iterdir()))
@@ -512,7 +515,7 @@ class LocalTools:
         if p.exists() and p.stat().st_mtime != self.seen.get(p):
             raise ToolError("File exists and you haven't read its current version. Read it first, or use edit.")
         if self._ask(p) and not self.approver.ok("write", f"{p}\n{content}"):
-            raise ToolError("User denied this write (outside the project, or a file that runs later)." + self.approver.reason)
+            raise ToolError("Denied this write (outside the project, or a file that runs later)." + self.approver.reason)
         p.parent.mkdir(parents=True, exist_ok=True)
         old_text = None
         if p.exists():
@@ -535,7 +538,7 @@ class LocalTools:
             raise ToolError("File changed since you last read it. Read it again.")
         if self._ask(p) and not self.approver.ok("write", "\n".join(
                 [str(p)] + ["- " + x for x in old.split("\n")] + ["+ " + x for x in new.split("\n")])):
-            raise ToolError("User denied this edit (outside the project, or a file that runs later)." + self.approver.reason)
+            raise ToolError("Denied this edit (outside the project, or a file that runs later)." + self.approver.reason)
         if not old:
             raise ToolError("`old` must not be empty.")
         with p.open(newline="", encoding="utf-8") as f:  # keep the file's own line endings
@@ -565,7 +568,7 @@ class LocalTools:
             raise ToolError("`name` matches file names only; put the folder in `path`." if "/" in name else "No such path.")
         if self._private(root) and not self.approver.ok("find", f"{root} · name {name} · contains {contains or '-'}",
                                                         secret=self._secret(root)):
-            raise ToolError("User denied this search (outside the project, or a file that may hold secrets)."
+            raise ToolError("Denied this search (outside the project, or a file that may hold secrets)."
                             + self.approver.reason)
         end, walk = time.monotonic() + 30, os.walk(root) if root.is_dir() else [(root.parent, [], [root.name])]
         for d, dirs, files in (self.cancel.check_each(walk) if self.cancel else walk):
@@ -596,7 +599,7 @@ class LocalTools:
         for p in running if told else []:
             p.stopping = getattr(p, "stopping", False) or command.strip(" \t\n") == f"kill -- -{p.pid}"  # this one signal
         if not told and not self._own(command) and not self.approver.ok("bash", command, self._names_private(command), secret):
-            raise ToolError("User denied this command." + self.approver.reason)
+            raise ToolError("Denied this command." + self.approver.reason)
         earlier = running + [p for p in JOBS if p.job_owner == self.job_owner]
         if background:
             return start_job(command, self.cwd, self.job_owner) + still_running(earlier)

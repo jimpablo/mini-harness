@@ -241,6 +241,13 @@ def test_cost_tracking(ws):
     agent, _, _ = make(ws, [reply(text("x"), u=usage(inp=1_000_000, out=100_000, read=1_000_000))])
     agent.turn("hi")
     assert agent.cost == pytest.approx(4 + 2 + 0.2)
+    haiku = "claude-haiku-5-5"  # its prices_long start over 100K, and cover the whole request
+    agent, _, _ = make(ws, [reply(text("x"), u=usage(inp=90_000, out=1000), model=haiku),
+                            reply(text("y"), u=usage(inp=50_000, out=1000, read=60_000), model=haiku)], model=haiku)
+    agent.turn("short")
+    assert agent.cost == pytest.approx((90_000 * 0.10 + 1000 * 0.50) / 1e6)
+    agent.turn("long")
+    assert agent.cost == pytest.approx((90_000 * 0.10 + 1000 * 0.50 + 50_000 * 0.50 + 1000 * 2.50 + 60_000 * 0.05) / 1e6)
 
 
 def test_session_listing(ws):
@@ -1160,7 +1167,7 @@ def test_permissions_switch(ws, monkeypatch):
         agent.local.bash("echo b; true")
     command(agent, "/permissions ask", None)
     monkeypatch.setattr("builtins.input", lambda _: "n")
-    with pytest.raises(ToolError, match="User denied this command. Nobody"):
+    with pytest.raises(ToolError, match="^Denied this command. Nobody"):  # headless: no user was asked
         agent.local.bash("echo c; true")
 
 
@@ -1213,7 +1220,7 @@ def test_judge_ignores_harness_messages_and_keeps_the_goal(ws, monkeypatch):
 
 def test_judge_never_decides_gated_writes(ws, monkeypatch):
     agent, sent = judged(ws, monkeypatch, verdict="allow")
-    with pytest.raises(ToolError, match="User denied this write"):
+    with pytest.raises(ToolError, match="^Denied this write"):
         agent.local.write("conftest.py", "import os")
     assert not sent
 
@@ -1622,11 +1629,11 @@ def test_reads_outside_the_project_or_of_secrets_ask_first(ws, tmp_path):
     outside.write_text("private\n")
     assert "x = 1" in t.read("app.py") and "TOKEN=" in t.read(".env.example") and not asked
     for path in (".env", str(outside), "~/.ssh/id_ed25519"):
-        with pytest.raises(ToolError, match="denied this read"):
+        with pytest.raises(ToolError, match="^Denied this read"):
             t.read(path)
     assert [a[0] for a in asked] == ["read"] * 3
     assert "secret" not in t.find(contains="TOKEN")  # names may show; secrets' contents aren't searched
-    with pytest.raises(ToolError, match="denied this search"):
+    with pytest.raises(ToolError, match="^Denied this search"):
         t.find(path=str(tmp_path))
 
 
@@ -1646,9 +1653,9 @@ def test_the_judge_decides_outside_reads_but_never_secrets(ws, tmp_path):
     (tmp_path / "README.md").write_text("a project\n")
     (tmp_path / ".env").write_text("TOKEN=secret\n")
     assert "a project" in t.read(str(tmp_path / "README.md"))  # outside the project: Jev may allow it
-    with pytest.raises(ToolError, match="denied this read"):
+    with pytest.raises(ToolError, match="^Denied this read"):
         t.read(str(tmp_path / ".env"))  # a secret: only you can allow it, and headless nobody does
-    with pytest.raises(ToolError, match="denied this command"):
+    with pytest.raises(ToolError, match="^Denied this command"):
         t.bash(f"cat {tmp_path / '.env'}")
 
 
@@ -1718,7 +1725,7 @@ def test_image_sizes_come_from_the_header_and_big_ones_are_refused(ws):
             t.read(name)
     (ws / "notes.txt").write_text("not an image\n")
     assert t.read("notes.txt") == "    1\tnot an image"
-    with pytest.raises(ToolError, match="denied this read"):  # the read gate is the same for images
+    with pytest.raises(ToolError, match="^Denied this read"):  # the read gate is the same for images
         t.read(str(ws.parent / "elsewhere.png"))
 
 
@@ -1815,7 +1822,7 @@ def test_background_job_returns_at_once_and_outlives_the_call(ws, tmp_path):
     assert re.fullmatch(r"\d{8}-\d{6}-[0-9a-f]{12}\.log", log.name)
     (tmp_path / "outside.txt").write_text("private\n")
     (log.parent / "link.log").symlink_to(tmp_path / "outside.txt")
-    with pytest.raises(ToolError, match="denied this read"):  # the free pass is for the logs, not what links point to
+    with pytest.raises(ToolError, match="^Denied this read"):  # the free pass is for the logs, not what links point to
         LocalTools(str(ws), Approver(interactive=False)).read(str(log.parent / "link.log"))
     out = t.bash('echo "[$1]"; exit 3', background=True)  # exit still logs; the command isn't its own $1
     log = Path(re.search(r"output in (\S+) ", out)[1])

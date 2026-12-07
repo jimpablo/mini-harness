@@ -356,7 +356,8 @@ def test_acp_mode_policy_and_editor_mcp_are_used_without_changing_frozen_tools(t
             await agent.set_session_mode(session_id=sid, mode_id="judge")
             assert await prompt(agent, sid, "Run this with the judge.") == "end_turn"
             assert [p.tool_call_id for p in ui.permissions] == ["gated", "secret"]
-            assert "User denied" in final_call(ui, "secret").content[0].content.text
+            denied = final_call(ui, "secret").content[0].content.text  # the editor's user rejected it, and is named
+            assert denied.startswith("Denied this read") and denied.endswith("The user said no.")
             assert not (tmp_path / "mcp.json").exists()
             assert (tmp_path / "judged.txt").exists() and final_call(ui, "prefix").content[0].content.text == "allow"
             assert any("FROM THE EDITOR" in c.content.text for c in final_call(ui, "mcp").content)

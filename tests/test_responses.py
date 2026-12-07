@@ -141,6 +141,18 @@ def test_usage_cost_and_web_search(ws, http):
     assert agent.messages[1]["content"][0]["item"] == search
 
 
+def test_past_272k_the_whole_request_bills_at_long_context_rates(ws, http):
+    short, long = usage(inp=272_000, out=1000, cached=270_000), usage(inp=300_000, out=1000, cached=290_000)
+    agent, _ = gpt(ws, http, [sse(msg("a"), u=short), sse(msg("b"), u=long)])
+    assert agent.compact_at() == 800_000  # Sol keeps more of its window before a summary
+    agent.turn("one")
+    assert agent.cost == pytest.approx((2000 * 2 + 270_000 * 0.10 + 1000 * 10) / 1e6)  # at the line: standard rates
+    before = agent.cost
+    agent.turn("two")  # OpenAI: input and cache rates double, output 1.5 times, for the full request
+    assert agent.cost - before == pytest.approx((10_000 * 4 + 290_000 * 0.20 + 1000 * 15) / 1e6)
+    assert loop.model_config("gpt-6-luna")["compact_at"] == 250_000  # long-context rates not checked: below the line
+
+
 def test_searches_are_counted_as_the_provider_bills_them(ws, http):
     search = {"id": "ws_1", "type": "web_search_call", "status": "completed", "action": {"type": "search", "query": "x"}}
     page = {"id": "ws_2", "type": "web_search_call", "status": "completed", "action": {"type": "open_page", "url": "u"}}
@@ -188,6 +200,29 @@ def test_busy_server_is_retried_and_a_bad_request_is_not(ws, http):
     assert agent.messages[-1] == {"role": "assistant", "content": [{"type": "text", "text": "(request failed: RuntimeError, HTTP 400)"}]}
 
 
+def test_a_rate_limit_is_waited_out_for_minutes_and_running_out_of_credit_is_not(ws, http, monkeypatch, capsys):
+    slept = []
+    monkeypatch.setattr(responses.time, "sleep", slept.append)
+
+    def limited(headers=None, body=b'{"error": {"code": "rate_limit_exceeded"}}'):
+        return urllib.error.HTTPError("u", 429, "limited", headers or {}, io.BytesIO(body))
+    told = limited({"x-ratelimit-reset-tokens": "1m30s", "x-ratelimit-reset-requests": "6ms"})
+    agent, ui = gpt(ws, http, [limited(), told, limited({"retry-after": "7"}), limited(), sse(msg("hi"))])
+    assert agent.turn("hi") == "end_turn" and len(http["bodies"]) == 5  # five tries, where 2 + 8 s gave up after three
+    assert all(b == http["bodies"][0] for b in http["bodies"])  # each try is the same request: no trace of the others
+    assert slept == [2, 60, 7, 16]  # doubling; what the headers say, at most a minute; retry-after
+    assert "rate-limited" in capsys.readouterr().err
+    slept.clear()
+    http["script"] = [limited() for _ in range(20)]
+    assert agent.turn("again") == "error" and "HTTP 429" in ui.warnings[-1]
+    assert 300 <= sum(slept) <= 360 and max(slept) == 60  # about five minutes, then it gives up
+    slept.clear()
+    http["script"] = [limited(body=b'{"error": {"code": "insufficient_quota"}}')]
+    assert agent.turn("once more") == "error" and not slept  # out of credit: waiting won't fix it
+    assert responses.told({"x-ratelimit-reset-tokens": "0s", "x-ratelimit-reset-requests": "6ms"}) == 1
+    assert responses.told({}) == 0
+
+
 def test_broken_or_unfinished_stream_is_retried_without_a_trace(ws, http):
     half = Stream(sse(msg("x"), end=False, deltas=["par"]), ConnectionResetError("reset"))
     agent, ui = gpt(ws, http, [half, sse(msg("hi"), end=False), sse(msg("whole"))])
@@ -211,7 +246,9 @@ def test_compaction_asks_the_model_for_a_summary(ws, http):
     assert agent.compact()
     ask = http["bodies"][1]["input"][-1]
     assert ask["role"] == "user" and "Context is full" in ask["content"][0]["text"]
-    assert http["bodies"][1]["reasoning"] == {"summary": "auto"}  # no effort asked: the model's default
+    assert "passed, failed, denied, or not run" in ask["content"][0]["text"]  # a denied grep is no "found nothing"
+    assert http["bodies"][1]["reasoning"] == {"summary": "auto", "effort": "high"}  # the session's effort
+    assert http["bodies"][1]["max_output_tokens"] == 128_000  # thinking at high effort leaves room for the summary
     assert "SUMMARY: said one" in agent.messages[0]["content"]
 
 

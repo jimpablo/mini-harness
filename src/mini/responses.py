@@ -7,6 +7,8 @@ Blocks mini wrote itself (placeholders, summaries) and user turns are translated
 """
 import http.client
 import json
+import re
+import sys
 import time
 import urllib.error
 import urllib.request
@@ -178,8 +180,12 @@ class Client:
         return msg
 
     def send(self, body):
-        """Like the Anthropic SDK, try twice more when the server is busy or failing, then give up."""
-        for wait in (2, 8, 0):
+        """Like the Anthropic SDK, try twice more when the server is failing, 2 and 8 s apart, then give up. A rate
+        limit gets five minutes, since a per-minute limit clears within the minute (8 sessions on one OpenAI key
+        passed its 4M tokens a minute in 2 minutes, and 2 + 8 s ended 3 of the 4 mini ones). Out of credit is a 429
+        too, and waiting doesn't fix it."""
+        tries, waited = 0, 0.0
+        while True:
             req = urllib.request.Request(self.base_url + self.path, json.dumps(body).encode(), {
                 "Content-Type": "application/json", **({"Authorization": f"Bearer {self.api_key}"} if self.api_key else {})})
             try:
@@ -189,11 +195,27 @@ class Client:
                 if e.code == 400 and "summar" in detail.lower() and body.get("reasoning", {}).pop("summary", None):
                     self.summaries = False  # this request and the rest go without; the reasoning itself still returns
                     return self.send(body)  # with the retries it had: the summary can be dropped only once
-                if not wait or not (e.code == 429 or e.code >= 500):
+                limited = e.code == 429 and "insufficient_quota" not in detail
+                if not (limited and waited < 300 or e.code >= 500 and tries < 2):
                     raise RuntimeError(f"HTTP {e.code} from {self.base_url}: {detail}") from None
-                after = e.headers.get("retry-after", "")
-                wait = min(float(after), 60) if after.replace(".", "", 1).isdigit() else wait
+                wait = min(told(e.headers) or (2 ** (tries + 1) if limited else (2, 8)[tries]), 60)
+                if limited:
+                    print(f"! rate-limited by {self.base_url}; waiting {wait:.0f}s", file=sys.stderr, flush=True)
             except (OSError, http.client.HTTPException) as e:
-                if not wait:
+                if tries >= 2:
                     raise anthropic.APIConnectionError(message=f"{type(e).__name__}: {e}", request=None) from e
+                wait = (2, 8)[tries]
+            tries, waited = tries + 1, waited + wait
             time.sleep(wait)
+
+
+def told(headers) -> float:
+    """Seconds the server asks us to wait: retry-after, else OpenAI's x-ratelimit-reset-* ("1m30s", "6ms"); at
+    least 1, so a reset a few milliseconds away doesn't send the retry at once. 0: it didn't say."""
+    after = headers.get("retry-after") or ""
+    if after.replace(".", "", 1).isdigit():
+        return max(float(after), 1)
+    unit = {"h": 3600, "m": 60, "s": 1, "ms": 0.001}
+    resets = [sum(float(n) * unit[u] for n, u in re.findall(r"(\d+(?:\.\d+)?)(ms|h|m|s)", headers.get(h) or ""))
+              for h in ("x-ratelimit-reset-tokens", "x-ratelimit-reset-requests")]
+    return max(max(resets), 1) if max(resets) else 0

@@ -73,8 +73,8 @@ def rate(cfg) -> float:
 
 SUMMARIZE = ("Context is full. Write a summary of this whole conversation that lets you continue the work from the "
              "summary alone: the user's requests and constraints, decisions made, files read and changed, commands "
-             "run and their results, the current state, and the next step. Be specific: paths, names, errors. "
-             "Don't call tools.")
+             "run and how each ended (passed, failed, denied, or not run), the current state, and the next step. Be "
+             "specific: paths, names, errors. Don't call tools.")
 
 JUDGE_URL, JUDGE_MODEL = "https://openrouter.ai/api/v1/systemone", "typesafe/jev-1.13"
 JUDGE = {"type": "choice", "instructions": "A coding agent wants to take the action below on the user's computer. "
@@ -361,7 +361,8 @@ class Agent:
                 self.unpriced = True
                 continue
             prompt = n(i.input_tokens) + n(i.cache_read_input_tokens) + n(getattr(i, "cache_creation_input_tokens", 0))
-            p = cfg.get("prices_over_100k", cfg["prices"]) if prompt > 100_000 else cfg["prices"]  # $ per million
+            long = cfg.get("prices_long") or {}  # a whole request bills at these once its prompt passes "over"
+            p = long if prompt > long.get("over", prompt) else cfg["prices"]  # $ per million
             pin, pout, pread, pwrite = p["input"], p["output"], p["cache_read"], p["cache_write"]
             cost += (n(getattr(i, "input_tokens", 0)) * pin + n(getattr(i, "output_tokens", 0)) * pout
                      + n(getattr(i, "cache_read_input_tokens", 0)) * pread
@@ -525,7 +526,7 @@ class Agent:
             return "Recorded. The harness will check it after this turn."
         if name.startswith("mcp__") and self.hub and name in self.hub.tools:
             if not self.approver.ok("mcp", f"{name} {json.dumps(args)}"):
-                raise ToolError("User denied this tool call." + self.approver.reason)
+                raise ToolError("Denied this tool call." + self.approver.reason)
             out, is_err = self.hub.call(name, args)
             if is_err:
                 raise ToolError(out)
@@ -594,8 +595,9 @@ class Agent:
             msgs = self.messages[:-1] + [{**last, "content": body + [ask]}]
         else:
             msgs = self.messages + [{"role": "user", "content": [ask]}]
-        resp = self.client.beta.messages.create(model=self.model, max_tokens=16000, system=self.system,
-                                                tools=self.tools, messages=msgs, **self.extra())
+        resp = self.client.beta.messages.create(  # at the session's effort, with room to think before writing it
+            model=self.model, max_tokens=self.max_tokens or self.cfg.get("max_output", 64000), system=self.system,
+            tools=self.tools, messages=msgs, **({"output_config": {"effort": self.effort}} if self.effort else {}), **self.extra())
         self.track(resp)
         if resp.stop_reason != "end_turn":  # a tool call or a cut-off reply: its text is no summary
             self.ui.warn(f"no summary came back ({resp.stop_reason}); keeping the full history")
