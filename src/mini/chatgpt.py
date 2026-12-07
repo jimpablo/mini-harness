@@ -260,6 +260,12 @@ class Client(responses.Client):
     """The Responses client on the user's plan: a current token for each request, and the body this route takes."""
     stream_class = Stream
 
+    def headers(self, body):
+        """The route keeps a session on the servers that cached it by this header (Freehand, on the same route: 0 of 4
+        calls hit the cache without it, 98% with it). A UUID, made from the session's ID so a resumed one keeps it."""
+        key = body.get("prompt_cache_key")
+        return {"session_id": str(uuid.uuid5(uuid.NAMESPACE_URL, f"mini:{key}"))} if key else {}
+
     def send(self, body):
         if self.base_url != RESOURCE:  # models.json or --base-url may point the model elsewhere: never with this token
             raise RuntimeError(f"chatgpt/ models run on {RESOURCE} alone, not {self.base_url}.")

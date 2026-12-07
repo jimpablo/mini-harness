@@ -13,6 +13,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import anthropic
@@ -317,6 +318,26 @@ def test_a_plan_reply_is_read_from_its_items_as_they_finish(ws, http):
     assert agent.turn("reverse the words in notes.txt") == "end_turn" and agent.final_text() == "beta alpha"
     sent = http["bodies"][1]["input"]
     assert [i.get("type") for i in sent[-3:]] == ["message", "function_call", "function_call_output"]  # in order
+
+
+def test_a_plan_session_keeps_its_cache_key_and_a_subagent_has_its_own(ws, http, monkeypatch):
+    from test_responses import gpt
+    monkeypatch.setenv("MINI_NO_TASK", "0")
+    chatgpt.save({**REGISTERED, "access_token": "at-1", "refresh_token": "rt-1", "expires_at": time.time() + 3600})
+    http["script"] = [sse(call("task", {"prompt": "look around"})), sse(msg("seen")), sse(msg("done")), sse(msg("summary"))]
+    agent = Agent(str(ws), Session.create(str(ws)), QuietUI(), Approver(auto=True), model="chatgpt/gpt-6.2-sol")
+    assert agent.turn("go") == "end_turn" and agent.summarize()
+    keys = [b.get("prompt_cache_key") for b in http["bodies"]]
+    sid = agent.session.id
+    assert keys[0] == keys[2] == keys[3] == sid and keys[1].startswith(f"{sid}-sub-")  # the summary shares its start
+    ids = [h.get("Session_id") for h in http["headers"]]  # the header the route keeps a session's cache by
+    assert ids[0] == ids[2] == ids[3] != ids[1] and str(uuid.UUID(ids[0])) == ids[0]  # a UUID, as Freehand sends
+    first, then = http["bodies"][0], http["bodies"][2]  # append-only: what the cache reuses is the unchanged start
+    assert (first["instructions"], first["tools"]) == (then["instructions"], then["tools"])
+    assert then["input"][:len(first["input"])] == first["input"]
+    keyed, _ = gpt(ws, http, [sse(msg("hi"))])
+    assert keyed.turn("hi") == "end_turn"  # an API key caches without either: nothing changes there
+    assert "prompt_cache_key" not in http["bodies"][-1] and "Session_id" not in http["headers"][-1]
 
 
 def test_a_finished_item_without_its_place_is_never_put_in_a_guessed_one(ws, http):

@@ -301,8 +301,12 @@ class Agent:
 
     def extra(self) -> dict:
         """The model's "body" from models.json: request fields mini doesn't know, sent as written, such as
-        OpenRouter's choice of host. Where they name a field mini sets, they win."""
-        return {"extra_body": self.cfg["body"]} if self.cfg.get("body") else {}
+        OpenRouter's choice of host. Where they name a field mini sets, they win. On a ChatGPT plan the session's ID also
+        goes as prompt_cache_key, and as a header (chatgpt.py): without them that route sent each request of a session
+        to a different cache, so most of its input went uncached. On an API key the cache holds without either."""
+        body = {**({"prompt_cache_key": self.session.id} if self.cfg.get("auth") == "chatgpt" else {}),
+                **self.cfg.get("body", {})}
+        return {"extra_body": body} if body else {}
 
     def call(self, paused=()):
         return self.stream_reply(self.client, self.ui, self.request_args(paused))

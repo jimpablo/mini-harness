@@ -213,6 +213,9 @@ class Client:
             raise anthropic.APIConnectionError(message="the stream ended before the response was complete", request=None)
         return msg
 
+    def headers(self, body) -> dict:  # what a route needs besides the key
+        return {}
+
     def send(self, body):
         """Like the Anthropic SDK, try twice more when the server is failing, 2 and 8 s apart, then give up. A rate
         limit gets five minutes, since a per-minute limit clears within the minute (8 sessions on one OpenAI key
@@ -221,7 +224,8 @@ class Client:
         tries, waited = 0, 0.0
         while True:
             req = urllib.request.Request(self.base_url + self.path, json.dumps(body).encode(), {
-                "Content-Type": "application/json", **({"Authorization": f"Bearer {self.api_key}"} if self.api_key else {})})
+                "Content-Type": "application/json", **({"Authorization": f"Bearer {self.api_key}"} if self.api_key else {}),
+                **self.headers(body)})
             try:
                 return opener.open(req, timeout=600)
             except urllib.error.HTTPError as e:  # before OSError: it is one
