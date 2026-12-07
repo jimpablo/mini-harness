@@ -157,19 +157,22 @@ def autocompact(model, n, save):
     AUTOCOMPACT.pop(model, None) if n is None else AUTOCOMPACT.update({model: n})
     if save:
         from .session import HOME  # looked up now, not at import: tests move it
-        path = HOME / "models.json"
-        mine = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
-        entries = mine.setdefault("models", {})
-        entries[model] = {k: v for k, v in {**entries.get(model, {}), "compact_at": n}.items() if v is not None}
-        if not entries[model]:
-            del entries[model]
         HOME.mkdir(parents=True, exist_ok=True)
-        path.with_suffix(".tmp").write_text(json.dumps(mine, indent=2) + "\n", encoding="utf-8")
-        os.replace(path.with_suffix(".tmp"), path)  # a crash mid-write leaves the old file whole
+        path = (HOME / "models.json").resolve()  # a link to a dotfiles copy stays a link
+        mine = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+        set_compact_at(mine.setdefault("models", {}), model, n)  # nothing else: a null there means "none"
+        tmp = path.with_name(f"models.{os.getpid()}.tmp")
+        tmp.write_text(json.dumps(mine, indent=2) + "\n", encoding="utf-8")
+        os.replace(tmp, path)  # a crash mid-write leaves the old file whole
         shipped = json.loads(Path(__file__).with_name("models.json").read_text(encoding="utf-8"))["models"]
-        n = n or shipped.get(model, {}).get("compact_at")  # in memory too, for new sessions in this run
-        MODELS[model] = {k: v for k, v in {**MODELS.get(model, {}), "compact_at": n}.items() if v is not None}
+        set_compact_at(MODELS, model, n or shipped.get(model, {}).get("compact_at"))  # for new sessions in this run
     return note
+
+
+def set_compact_at(entries, model, n):
+    """Set or take out one model's compact_at in a "models" table, the rest of its entry as it was."""
+    entry = {k: v for k, v in entries.get(model, {}).items() if k != "compact_at"} | ({"compact_at": n} if n else {})
+    entries.update({model: entry}) if entry else entries.pop(model, None)
 
 
 def approve_project_mcp(path, servers):

@@ -1157,6 +1157,38 @@ def test_the_autocompact_flag_lasts_one_run_and_saves_nothing(ws, thresholds, ca
     assert not (ws.parent / "home" / "models.json").exists()
 
 
+def test_autocompact_keeps_the_users_nulls_and_a_saved_threshold_says_nothing_of_where_a_model_runs(ws, monkeypatch,
+                                                                                                    thresholds):
+    """R14: a null in the user's entry means "none" (no body, no key) and survives a save. A threshold saved for a model
+    run with --base-url mustn't make it a Claude model when it's resumed without the flag: that would send a local
+    conversation to Anthropic."""
+    from mini.cli import autocompact
+    home = ws.parent / "home"
+    home.mkdir()
+    (home / "models.json").write_text(json.dumps({"models": {"deepseek-flash": {"body": None, "key": None}}}))
+    saved = lambda: json.loads((home / "models.json").read_text())["models"]
+    autocompact("deepseek-flash", 300_000, save=True)
+    assert saved()["deepseek-flash"] == {"body": None, "key": None, "compact_at": 300_000}
+    autocompact("deepseek-flash", None, save=True)
+    assert saved()["deepseek-flash"] == {"body": None, "key": None}
+    monkeypatch.setitem(loop.MODELS, "llama3.1", {"base_url": "http://localhost:11434/v1", "api": "chat"})  # the flags
+    autocompact("llama3.1", 30_000, save=True)
+    assert saved()["llama3.1"] == {"compact_at": 30_000}
+    monkeypatch.setitem(loop.MODELS, "llama3.1", {"compact_at": 30_000})  # the next run, without --base-url
+    with pytest.raises(RuntimeError, match="doesn't know llama3.1"):
+        loop.need_key("llama3.1", None)
+
+
+def test_a_claude_model_given_a_smaller_window_compacts_under_it(ws, thresholds):
+    """R14: --window 200000 on a Claude model made 1.6's 150,000 safe by luck; 400,000 would overflow it."""
+    from types import SimpleNamespace
+    from mini.cli import configure_model
+    configure_model(SimpleNamespace(prices=None, base_url=None, api=None, key_env=None, window=200_000,
+                                    autocompact=None), "claude-opus-5-5")
+    agent, _, _ = make(ws, [])
+    assert agent.compact_at() == 200_000 - 128_000  # room for Opus's longest reply
+
+
 def judge_reply(monkeypatch, verdict=None, confidence=1.0, error=None):
     sent = []
 

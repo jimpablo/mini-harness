@@ -146,7 +146,8 @@ def need_key(model, client):
         return
     cfg = other(model)
     key, api = (cfg or {}).get("key"), (cfg or {}).get("api", "messages")
-    if cfg is None and not model.startswith("claude") and model not in MODELS:
+    # A threshold alone, as /autocompact saves one for a model run with --base-url, doesn't say where it runs.
+    if cfg is None and not model.startswith("claude") and not set(MODELS.get(model, ())) - {"compact_at"}:
         raise RuntimeError(f"mini doesn't know {model}: give its endpoint with --base-url and --api, or add it to "
                            "~/.mini/models.json (README: Models).")
     if api not in ("messages", "responses", "chat"):
@@ -619,10 +620,10 @@ class Agent:
                          {"role": "assistant", "content": [{"type": "text", "text": "Understood, continuing from it."}]}]
 
     def compact_at(self) -> int:
-        if self.model in AUTOCOMPACT:
-            return AUTOCOMPACT[self.model]
         own = model_config(self.model) if self.other else MODELS.get(self.model, {})  # afresh: /autocompact default
-        return int(os.environ.get("MINI_COMPACT_AT", own["compact_at"])) if "compact_at" in own else COMPACT_AT
+        at = AUTOCOMPACT.get(self.model) or (
+            int(os.environ.get("MINI_COMPACT_AT", own["compact_at"])) if "compact_at" in own else COMPACT_AT)
+        return min(at, self.window - self.cfg.get("max_output", 64_000))  # --window 200000 on Claude: under it
 
     def should_compact(self):
         # after a failed compaction, wait until the context has grown another 20% before retrying
