@@ -40,7 +40,6 @@
       "window": 1050000, "compact_at": 250000, "max_output": 128000, "search": 0,
       "efforts": ["low", "medium", "high", "xhigh"]
     },
-    "chatgpt/gpt-6.2-sol": {"compact_at": 800000},
     "gpt-6-luna": {
       "efforts": ["none", "low", "medium", "high", "xhigh", "max"],
       "prices": {"input": 0.10, "output": 0.50, "cache_read": 0.01, "cache_write": 0.10}

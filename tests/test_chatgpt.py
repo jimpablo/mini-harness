@@ -320,6 +320,20 @@ def test_a_plan_reply_is_read_from_its_items_as_they_finish(ws, http):
     assert [i.get("type") for i in sent[-3:]] == ["message", "function_call", "function_call_output"]  # in order
 
 
+def test_a_plan_model_takes_its_gpt_models_settings_but_not_its_prices(ws, http):
+    from mini.loop import model_config
+    luna, sol = model_config("chatgpt/gpt-6-luna"), model_config("chatgpt/gpt-6.2-sol")
+    assert luna["efforts"] == model_config("gpt-6-luna")["efforts"] and "max" in luna["efforts"]
+    assert sol["compact_at"] == model_config("gpt-6.2-sol")["compact_at"] == 800_000
+    assert "prices" not in luna and "prices_long" not in sol and luna["search"] == sol["search"] == 0
+    assert luna["auth"] == "chatgpt" and "key" not in luna  # the plan's route, never the API key's
+    chatgpt.save({**REGISTERED, "access_token": "at-1", "refresh_token": "rt-1", "expires_at": time.time() + 3600})
+    http["script"] = [sse(msg("hi"))]
+    agent = Agent(str(ws), Session.create(str(ws)), QuietUI(), Approver(auto=True), model="chatgpt/gpt-6-luna",
+                  effort="max")
+    assert agent.turn("hi") == "end_turn" and http["bodies"][-1]["reasoning"]["effort"] == "max"
+
+
 def test_a_plan_session_keeps_its_cache_key_and_a_subagent_has_its_own(ws, http, monkeypatch):
     from test_responses import gpt
     monkeypatch.setenv("MINI_NO_TASK", "0")
@@ -338,6 +352,8 @@ def test_a_plan_session_keeps_its_cache_key_and_a_subagent_has_its_own(ws, http,
     keyed, _ = gpt(ws, http, [sse(msg("hi"))])
     assert keyed.turn("hi") == "end_turn"  # an API key caches without either: nothing changes there
     assert "prompt_cache_key" not in http["bodies"][-1] and "Session_id" not in http["headers"][-1]
+    keyed.cfg["body"] = None  # a models.json entry that clears its body: no fields, as before
+    assert keyed.extra() == {}
 
 
 def test_a_finished_item_without_its_place_is_never_put_in_a_guessed_one(ws, http):

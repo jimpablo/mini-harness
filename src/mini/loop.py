@@ -49,6 +49,9 @@ def model_config(model: str) -> dict:
     no prices means its cost is unknown ("reported": what the provider bills), no "search" no web search, no "efforts"
     no effort setting."""
     own = MODELS.get(model, {})
+    if model.startswith("chatgpt/"):  # the same model on the plan: its limits and efforts, not its prices or route
+        same = MODELS.get(model.removeprefix("chatgpt/"), {})
+        own = {**{k: same[k] for k in ("window", "compact_at", "max_output", "efforts") if k in same}, **own}
     family = MODELS[max((m for m in MODELS if m.endswith("*") and model.startswith(m[:-1])), key=len, default="claude-*")]
     cfg = {**({} if own.get("base_url", family.get("base_url")) != family.get("base_url") else family), **own}
     if "base_url" in cfg:
@@ -305,7 +308,7 @@ class Agent:
         goes as prompt_cache_key, and as a header (chatgpt.py): without them that route sent each request of a session
         to a different cache, so most of its input went uncached. On an API key the cache holds without either."""
         body = {**({"prompt_cache_key": self.session.id} if self.cfg.get("auth") == "chatgpt" else {}),
-                **self.cfg.get("body", {})}
+                **(self.cfg.get("body") or {})}
         return {"extra_body": body} if body else {}
 
     def call(self, paused=()):
