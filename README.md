@@ -21,7 +21,7 @@ It has a tool loop, five local tools plus web search, sessions you can resume, c
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/img/compare-dark.png">
-  <img src="docs/img/compare-light.png" alt="Mini Harness (this repo) compared with mini-swe-agent, nanocode, Freehand, Pi, Codex CLI and Claude Code on code size, dependencies, tools, sessions, compaction, Claude's server-side compaction, permissions, subagents, goal mode, MCP, skills and editor support over ACP. The same table is below as text.">
+  <img src="docs/img/compare-light.png" alt="Mini Harness (this repo) compared with mini-swe-agent, nanocode, Freehand, Pi, Codex CLI and Claude Code on code size, dependencies, tools, sessions, compaction, Claude's server-side compaction, permissions, subagents, goal mode, MCP, skills, editor support over ACP and running on a ChatGPT plan. The same table is below as text.">
 </picture>
 
 As of November 2026; the ACP row and Freehand, December 2026. Pi is built to be extended; mini is built to be read.
@@ -31,7 +31,7 @@ As of November 2026; the ACP row and Freehand, December 2026. Pi is built to be 
 
 | | **Mini Harness** | mini-swe-agent | nanocode | Freehand | Pi | Codex CLI | Claude Code |
 |---|---|---|---|---|---|---|---|
-| Code | ~1,400 + ~1,350 lines (Python: core + terminal and editor front ends, Responses and Chat Completions adapters, ChatGPT sign-in) | ~4,000 lines (Python) | ~220 lines (one Python file) | ~31K lines (Python + web UI; runtime alone ~4,400) | ~115K lines (TypeScript; loop alone ~1,800) | ~1.4M lines (Rust) |  |
+| Code | ~1,400 + ~1,400 lines (Python: core + terminal and editor front ends, Responses and Chat Completions adapters, ChatGPT sign-in) | ~4,000 lines (Python) | ~220 lines (one Python file) | ~31K lines (Python + web UI; runtime alone ~4,400) | ~115K lines (TypeScript; loop alone ~1,800) | ~1.4M lines (Rust) |  |
 | Dependencies | 3 (anthropic, mcp, agent-client-protocol) | 14 (litellm, pydantic, textual...) | 0 (standard library) | 3 (anthropic, rich, prompt_toolkit) | 22 (5 are its own packages) | 77 (52 are its own crates) |  |
 | Tools | 5 + web search (+ subagent, ask user, goal done) | bash only | 6 | bash only (the model edits its own transcript) | 4 (+6 optional) | many | many |
 | Sessions | yes | no | no | yes, branching | yes, branching | yes, branching | yes, branching |
@@ -43,6 +43,7 @@ As of November 2026; the ACP row and Freehand, December 2026. Pi is built to be 
 | MCP | yes | no | no | yes, called through bash, not as tools | yes | yes | yes |
 | Skills | yes | no | no | yes | yes | yes | yes |
 | Editors (ACP) | yes, built in: `mini --acp` | no | no | no | via adapter, community pi-acp | via adapter, codex-acp | via adapter, claude-agent-acp |
+| ChatGPT plan | yes, `mini login` | no | no | yes | yes | yes, its main sign-in | no, Claude plans |
 
 </details>
 
@@ -350,7 +351,7 @@ A `chatgpt/` model is the same GPT model on the same Responses endpoint, with th
 
 ## How it works
 
-- **What counts as the core.** `loop.py`, `tools.py`, `session.py`, `context.py` and `ext.py`: the loop, the tools, sessions, the prompt, skills and MCP, about 1,400 lines without blanks, comments and docstrings. What connects it to you and to the models is counted apart, another ~1,350: the terminal and editor front ends (`cli.py`, `acp.py`), the Responses and Chat Completions translations (`responses.py`, `chat.py`), and ChatGPT sign-in (`chatgpt.py`).
+- **What counts as the core.** `loop.py`, `tools.py`, `session.py`, `context.py` and `ext.py`: the loop, the tools, sessions, the prompt, skills and MCP, about 1,400 lines without blanks, comments and docstrings. What connects it to you and to the models is counted apart, another ~1,400: the terminal and editor front ends (`cli.py`, `acp.py`), the Responses and Chat Completions translations (`responses.py`, `chat.py`), and ChatGPT sign-in (`chatgpt.py`).
 - **The loop.** Send the conversation, stream the reply, run the tools the model asked for, send the results back, repeat until it stops asking. A reply that fails partway (overloaded, rate-limited, a server or network error) is tried again up to three times. A reply cut off at the output limit, or one with no text and no tool call (some models return only their reasoning mid-task), gets a short note asking the model to go on, up to twice in a row, so a headless run doesn't end there. The rest is bookkeeping around that loop.
 - **Append-only transcript.** The system prompt and tool list are frozen at session start; nothing already sent is ever edited. Current Claude models bind thinking blocks to everything before them, so an edit would break the conversation. Later instructions are appended as system messages.
 - **Sessions.** One JSONL file per conversation under `~/.mini/sessions/<project>/`. Resuming means reading it back; a crash mid-tool is repaired on resume, by appending.
@@ -370,4 +371,4 @@ A full-screen UI, hooks, plugins, a sandbox, checkpoints (use git), forked or pa
 uv run pytest -q
 ```
 
-283 offline tests (279 run on macOS and Linux) cover the agent loop, the Responses and Chat Completions translations, and MCP over stdio. The ACP tests drive mini over subprocess pipes with the real ACP SDK client and scripted replies. They include prompts through the installed launcher against loopback endpoints for Messages and Responses. The tests check streaming, edits, permissions, cancellation, replay after restart, and that ACP sessions preserve the same transcript invariants. `AGENTS.md` has the rules for changing the code.
+303 offline tests (299 run on macOS and Linux) cover the agent loop, the Responses and Chat Completions translations, and MCP over stdio. The ACP tests drive mini over subprocess pipes with the real ACP SDK client and scripted replies. They include prompts through the installed launcher against loopback endpoints for Messages and Responses. The tests check streaming, edits, permissions, cancellation, replay after restart, and that ACP sessions preserve the same transcript invariants. `AGENTS.md` has the rules for changing the code.

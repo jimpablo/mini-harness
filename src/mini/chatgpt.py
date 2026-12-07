@@ -58,9 +58,13 @@ def save(record):
     as they do Codex's own sign-in)."""
     path().parent.mkdir(parents=True, exist_ok=True)
     tmp = path().with_name(f"chatgpt.{secrets.token_hex(4)}.tmp")
-    with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="utf-8") as f:
-        json.dump(record, f, indent=1)
-    os.replace(tmp, path())
+    try:
+        with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="utf-8") as f:
+            json.dump(record, f, indent=1)
+        os.replace(tmp, path())
+    except BaseException:  # never leave tokens behind in a file nobody tidies up
+        tmp.unlink(missing_ok=True)
+        raise
 
 
 def call(url, form=None) -> dict:
@@ -180,6 +184,7 @@ def locked():
     """One refresh at a time, across processes: each refresh replaces the refresh token, so two minis refreshing the
     same one would sign one of them out."""
     lock = path().with_suffix(".lock")
+    lock.parent.mkdir(parents=True, exist_ok=True)  # `mini logout` may come before mini ever ran
     for _ in range(900):  # 90 s
         try:
             fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)

@@ -154,6 +154,7 @@ class Stream:
     def events(self):
         """Server-sent events, mapped to the two deltas the loop shows. Every event is yielded, so the loop knows
         the stream started even when a reply has no text."""
+        self.items = {}  # each finished item by its place: a ChatGPT plan's final response leaves the list out
         try:
             for line in self.r:
                 data = line[5:].strip() if line.startswith(b"data:") else b""
@@ -169,6 +170,8 @@ class Stream:
                 elif t in ("response.failed", "error"):
                     raise failed((ev.get("response") or {}).get("error") or ev.get("error") or ev)
                 else:
+                    if t == "response.output_item.done":
+                        self.items[ev["output_index"]] = ev["item"]
                     if t in ("response.completed", "response.incomplete"):
                         self.final = ev["response"]
                     yield SimpleNamespace(type=t)
@@ -176,6 +179,8 @@ class Stream:
             raise anthropic.APIConnectionError(message=f"the stream broke: {e}", request=None) from e
 
     def get_final_message(self):
+        if self.final and not self.final.get("output"):
+            self.final["output"] = [self.items[i] for i in sorted(self.items)]
         return self.final and to_message(self.final, self.kw["model"])
 
 

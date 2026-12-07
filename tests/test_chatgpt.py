@@ -25,7 +25,7 @@ from mini.tools import Approver
 
 from fake import QuietUI
 from test_mini import ws  # noqa: F401  (the fixture)
-from test_responses import http, msg, sse  # noqa: F401  (http: the fixture)
+from test_responses import call, http, msg, sse  # noqa: F401  (http: the fixture)
 
 REGISTERED = {"host_id": "urn:uuid:host-1", "client_id": "oaiapp_1", "subject": "user-1", "email": "pat@example.com"}
 
@@ -278,3 +278,34 @@ def test_a_resumed_session_refuses_another_model_rather_than_ignoring_it(ws, htt
     with pytest.raises(SystemExit, match=f"runs on {MODEL}"):  # else it went on billing the key
         cli.main()
     assert len(http["bodies"]) == 1
+
+
+def plan_sse(*items):
+    """A stream as a ChatGPT plan sends it: each item as it finishes, and a final response without the list."""
+    lines = sse()  # created, then completed with "output": []
+    done = [f"data: {json.dumps({'type': 'response.output_item.done', 'output_index': i, 'item': it})}\n\n".encode()
+            for i, it in reversed(list(enumerate(items)))]  # out of order, as parallel calls can finish
+    return lines[:3] + done + lines[3:]
+
+
+def test_a_plan_reply_is_read_from_its_items_as_they_finish(ws, http):
+    chatgpt.save({**REGISTERED, "access_token": "at-1", "refresh_token": "rt-1", "expires_at": time.time() + 3600})
+    (ws / "notes.txt").write_text("alpha beta\n")
+    http["script"] = [plan_sse(msg("Reading.", "commentary"), call("read", {"path": "notes.txt"})),
+                      plan_sse(msg("beta alpha"))]
+    agent = Agent(str(ws), Session.create(str(ws)), QuietUI(), Approver(auto=True), model="chatgpt/gpt-6.2-sol")
+    assert agent.turn("reverse the words in notes.txt") == "end_turn" and agent.final_text() == "beta alpha"
+    sent = http["bodies"][1]["input"]
+    assert [i.get("type") for i in sent[-3:]] == ["message", "function_call", "function_call_output"]  # in order
+
+
+def test_logout_before_mini_ever_ran_and_a_failed_save_leaves_no_tokens_behind(ws, capsys, monkeypatch):
+    chatgpt.logout()  # no ~/.mini yet
+    assert "Not signed in" in capsys.readouterr().err
+
+    def refused(*args):
+        raise PermissionError("another process has it open")
+    monkeypatch.setattr(chatgpt.os, "replace", refused)
+    with pytest.raises(PermissionError):
+        chatgpt.save({**REGISTERED, "refresh_token": "rt-1"})
+    assert not list(chatgpt.path().parent.glob("chatgpt.*.tmp"))
