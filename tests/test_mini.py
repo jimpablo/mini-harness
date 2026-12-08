@@ -767,6 +767,20 @@ def test_read_only_git_needs_no_approval(ws):
         assert ap.ok("bash", good), good
 
 
+def test_plain_and_recursive_diff_need_approval(monkeypatch):
+    monkeypatch.setattr("mini.tools.WINDOWS", False)
+    ap = Approver(interactive=False)
+    for command in ("diff a b", "diff -ruN empty ."):
+        assert not ap.ok("bash", command), command
+
+
+def test_git_no_index_needs_approval(monkeypatch):
+    monkeypatch.setattr("mini.tools.WINDOWS", False)
+    ap = Approver(interactive=False)
+    for verb in ("diff", "show", "log"):
+        assert not ap.ok("bash", f"git {verb} --no-index a b"), verb
+
+
 def test_headless_denial_says_why_and_what_to_try(ws):
     tools = LocalTools(str(ws), Approver(interactive=False))
     with pytest.raises(ToolError, match="Nobody can approve it in this run.*--allow"):
@@ -899,6 +913,17 @@ def test_headless_rm_and_mv_of_its_own_files_need_no_approval(ws):
     tools.bash("mv scratch/b.txt b.test.ts")
     tools.bash("rm -f tmp-check.test.ts")
     assert sorted(x.name for x in ws.iterdir()) == ["b.test.ts", "scratch", "theirs.txt"]
+
+
+def test_cmd_exe_routes_every_command_through_approval(ws, monkeypatch):
+    monkeypatch.setattr("mini.tools.WINDOWS", True)
+    monkeypatch.setattr("mini.tools.BASH", None)
+    monkeypatch.setattr("mini.tools.run_shell", lambda *args, **kw: (0, "ran"))
+    tools = LocalTools(str(ws), Approver(interactive=False, allow=("python check.py",)))
+    tools.write("mine.txt", "x")
+    for command in ("ls", "git status", "echo %MINI_SECRET%", "python check.py", "rm mine.txt", "mv mine.txt new.txt"):
+        with pytest.raises(ToolError, match="Nobody can approve"):
+            tools.bash(command)
 
 
 def test_edit_matches_mid_line_in_a_file_that_mixes_line_endings(ws):
@@ -1766,6 +1791,37 @@ def test_the_judge_decides_outside_reads_but_never_secrets(ws, tmp_path):
         t.bash(f"cat {tmp_path / '.env'}")
 
 
+def test_flag_values_are_checked_as_paths(ws, monkeypatch):
+    monkeypatch.setattr("mini.tools.WINDOWS", False)
+    monkeypatch.setattr("mini.tools.run_shell", lambda *args, **kw: (0, "ran"))
+    asked = []
+    ap = Approver(interactive=False, use_judge=True)
+    ap.judge = lambda kind, detail: asked.append(detail) or ("deny", "needs approval")
+    tools = LocalTools(str(ws), ap)
+    assert tools.bash('wc --files0-from="local list.txt"') == "ran"
+    outside = "wc --files0-from=../outside.txt"
+    for command in (outside, 'wc --files0-from=".env"'):
+        with pytest.raises(ToolError, match="^Denied this command"):
+            tools.bash(command)
+    assert asked == [outside]
+
+
+def test_attached_shell_operators_do_not_hide_secret_paths(ws, monkeypatch):
+    monkeypatch.setattr("mini.tools.WINDOWS", False)
+    monkeypatch.setattr("mini.tools.run_shell", lambda *args, **kw: (0, "ran"))
+    asked = []
+    ap = Approver(interactive=False, use_judge=True)
+    ap.judge = lambda kind, detail: asked.append(detail) or ("allow", "looks fine")
+    tools = LocalTools(str(ws), ap)
+    for command in ("cat .env|cat", "cat key.pem;true", "cat<.env"):
+        with pytest.raises(ToolError, match="Nobody can approve"):
+            tools.bash(command)
+    assert asked == []
+    assert tools._words('cat "a b.txt" app.v2.py') == [ws.resolve() / "a b.txt", ws.resolve() / "app.v2.py"]
+    assert tools._names_private("cat ~nosuchuser_mini") and tools._names_private("cat *.txt")
+    assert tools._words('cat "unfinished') is None
+
+
 def test_judge_is_the_default_only_when_its_key_is_set_and_someone_watches(ws, monkeypatch):
     import mini.cli as cli
     seen = {}
@@ -1912,7 +1968,9 @@ def test_output_cap_without_a_tool_call_continues_twice_then_stops(ws):
     assert len(client.requests) == 3
 
 
-def test_job_status_checks_bypass_the_judge_only_in_the_exact_forms():
+def test_job_status_checks_bypass_the_judge_only_in_the_exact_forms(monkeypatch):
+    monkeypatch.setattr("mini.tools.WINDOWS", False)
+    monkeypatch.setattr("mini.tools.BASH", "bash")
     approver = Approver(interactive=False, use_judge=True)
     judged = []
 
@@ -1930,13 +1988,23 @@ def test_job_status_checks_bypass_the_judge_only_in_the_exact_forms():
         "kill -0 -42",
         "kill -0 1 2",
         "kill -0 1\n",
+        "kill -0 0",
+        "kill -0 01",
+        "while kill -0 0 2>/dev/null; do sleep 5; done",
+        "while kill -0 1 2>/dev/null; do sleep 0; done",
+        "while kill -0 1 2>/dev/null; do sleep 05; done",
     ]
-    assert all(not approver.ok("bash", command) for command in other)
+    assert [command for command in other if approver.ok("bash", command)] == []
     assert judged == other
-    assert approver.ok("bash", "while kill -0 42 2>/dev/null; do sleep 5; done")
-    assert approver.ok("bash", "while kill -0 57 2>/dev/null; do sleep 12; done")
-    assert approver.ok("bash", "kill -0 42")
+    checks = ["while kill -0 42 2>/dev/null; do sleep 5; done",
+              "while kill -0 57 2>/dev/null; do sleep 12; done", "kill -0 42"]
+    assert all(approver.ok("bash", command) for command in checks)
     assert judged == other
+    monkeypatch.setattr("mini.tools.WINDOWS", True)
+    for bash in ("bash.exe", None):
+        monkeypatch.setattr("mini.tools.BASH", bash)
+        assert all(not approver.ok("bash", command) for command in checks)
+    assert judged == other + checks * 2
 
 
 def test_background_job_points_to_the_read_tool_and_its_own_stop(ws, monkeypatch):

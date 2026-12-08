@@ -297,8 +297,8 @@ class Approver:
     """Asks before risky calls. `auto=True` approves everything (--permissions yes)."""
 
     # Commands that can't run other programs or write files, whatever their flags.
-    # grep isn't here: `grep -r` reads every file, secrets included. The find tool searches without a shell.
-    SAFE = {"ls", "cat", "head", "tail", "wc", "pwd", "echo", "which", "stat", "diff"}
+    # Recursive diff and grep could expose secrets. The find tool searches without a shell.
+    SAFE = {"ls", "cat", "head", "tail", "wc", "pwd", "echo", "which", "stat"}
     # Read-only git. It runs only what git config says, and writes into .git need approval; `--output` writes,
     # and a `rev:path` word could show a committed secret, so those go to review.
     GIT = {"status", "diff", "log", "show"}
@@ -314,7 +314,11 @@ class Approver:
         return "yes" if self.auto else "judge" if self.use_judge else "ask"
 
     def pre_approved(self, command: str, private=False) -> bool:
-        job_check = re.fullmatch(r"kill -0 [0-9]+|while kill -0 [0-9]+ 2>/dev/null; do sleep [0-9]+; done", command)
+        if WINDOWS and not BASH:  # cmd.exe expands %VAR% and searches the working directory for executables
+            return False
+        positive = r"[1-9][0-9]*"
+        job_check = not WINDOWS and re.fullmatch(
+            rf"kill -0 {positive}|while kill -0 {positive} 2>/dev/null; do sleep {positive}; done", command)
         if job_check or self.SHELL & set(command):
             return bool(job_check)
         try:
@@ -322,7 +326,7 @@ class Approver:
         except ValueError:
             return False
         git = words[:1] == ["git"] and words[1:2] and words[1] in self.GIT and not any(
-            w.startswith(("--output", "--ext-diff", "--textconv")) or ":" in w for w in words)
+            w.startswith(("--output", "--ext-diff", "--textconv", "--no-index")) or ":" in w for w in words)
         return bool(words) and (((words[0] in self.SAFE or git) and not private)
                                 or any(words[:len(a)] == a for a in self.allow))
 
@@ -415,11 +419,14 @@ class LocalTools:
         return outside or self._secret(path)  # job logs hold the output of commands that were already approved
 
     def _words(self, command: str) -> list[Path] | None:
-        """The paths a command names (every word after the first that isn't a flag); None if it can't be split."""
+        """The paths a command names, including flag values. None if it can't be split."""
         try:
             if os.name == "nt":  # shlex eats the backslashes in C:\\x\\.env, hiding the secret's name: read them as /
                 command = command.replace("\\", "/")
-            return [self._path(w) for w in shlex.split(command)[1:] if not w.startswith("-")]
+            lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
+            lexer.whitespace_split, lexer.commenters = True, ""
+            return [self._path(w.split("=", 1)[1] if w.startswith("-") else w)
+                    for w in list(lexer)[1:] if not w.startswith("-") or "=" in w]
         except ValueError:
             return None
 
@@ -600,10 +607,13 @@ class LocalTools:
     def bash(self, command: str, timeout: int = 120, background: bool = False) -> str:
         secret = any(self._secret(p) for p in self._words(command) or [])  # names a secret file: you decide
         running = [p for p in RUNNING if p.job_owner == self.job_owner]
-        told = any(command.strip(" \t\n") == f"kill -- -{p.pid}" and p.returncode is None for p in running)  # its own stop
+        shell_shortcuts = not WINDOWS or bool(BASH)
+        told = shell_shortcuts and any(
+            command.strip(" \t\n") == f"kill -- -{p.pid}" and p.returncode is None for p in running)  # its own stop
         for p in running if told else []:
             p.stopping = getattr(p, "stopping", False) or command.strip(" \t\n") == f"kill -- -{p.pid}"  # this one signal
-        if not told and not self._own(command) and not self.approver.ok("bash", command, self._names_private(command), secret):
+        if not (told or shell_shortcuts and self._own(command)) and not self.approver.ok(
+                "bash", command, self._names_private(command), secret):
             raise ToolError("Denied this command." + self.approver.reason)
         earlier = running + [p for p in JOBS if p.job_owner == self.job_owner]
         if background:
