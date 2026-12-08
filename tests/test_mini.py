@@ -847,7 +847,7 @@ def test_read_pages_before_the_output_cap(ws):
     assert len(first) < 30_000 and "[... " not in first
     nxt = int(first.rsplit("offset=", 1)[1].rstrip("]"))
     second = tools.read("big.py", offset=nxt)
-    assert second.splitlines()[0].strip().startswith(f"{nxt}\t")
+    assert second.splitlines()[0].startswith(f"{nxt}\t")
     assert tools.read("big.py", limit=-5).count("\n") >= 1
 
 
@@ -1259,8 +1259,11 @@ def test_permissions_switch(ws, monkeypatch):
         agent.local.bash("echo b; true")
     command(agent, "/permissions ask", None)
     monkeypatch.setattr("builtins.input", lambda _: "n")
-    with pytest.raises(ToolError, match="^Denied this command. Nobody"):  # headless: no user was asked
+    with pytest.raises(ToolError, match="^Denied this command. Nobody") as denied:  # no user was asked
         agent.local.bash("echo c; true")
+    assert "Don't get the same effect another way" in str(denied.value)
+    assert "--allow" in str(denied.value)
+    assert "Carry on with the rest of the task;" in str(denied.value)
 
 
 def test_ask_user(ws, monkeypatch):
@@ -1524,8 +1527,20 @@ def test_find_lists_names_and_greps_contents_without_asking(ws):
     with pytest.raises(ToolError, match="file names only"):
         t.find("**/*.py")
     assert t.find("*.md") == "[no matches]"
-    with pytest.raises(re.error):
-        t.find(contains="(")
+
+
+def test_find_searches_literally_if_the_regex_is_invalid(ws):
+    p = ws / "app.js"
+    p.write_text("startsWith(value)\nstartsWithOther(value)\n")
+    t = LocalTools(str(ws), Approver(interactive=False))
+    result = t.find(contains="startsWith(")
+    match, note = result.splitlines()
+    assert match == "app.js:1: startsWith(value)"
+    assert "unterminated subpattern" in note and "searched literally" in note
+    missing, missing_note = t.find(contains="release(").splitlines()
+    assert missing == "[no matches]" and "searched literally" in missing_note
+    p.write_text("startsWith(value)\n" * 501)
+    assert t.find(contains="startsWith(").endswith(f"narrow the search]\n{note}")
 
 
 def test_find_stops_at_500_results(ws):
@@ -1816,7 +1831,7 @@ def test_image_sizes_come_from_the_header_and_big_ones_are_refused(ws):
         with pytest.raises(ToolError, match=why):
             t.read(name)
     (ws / "notes.txt").write_text("not an image\n")
-    assert t.read("notes.txt") == "    1\tnot an image"
+    assert t.read("notes.txt") == "1\tnot an image"
     with pytest.raises(ToolError, match="^Denied this read"):  # the read gate is the same for images
         t.read(str(ws.parent / "elsewhere.png"))
 
@@ -1842,6 +1857,8 @@ def test_the_system_prompt_says_who_approves_and_the_tools_never_claim_it(ws):
         assert words.count("goes through approval") + words.count("go through approval") == 4  # read, write, bash, find
     bash = next(t for t in yes.tools if t["name"] == "bash")["description"]
     assert ("timeout is killed." if os.name == "nt" else "isn't killed: it goes on in the background") in bash
+    assert "For servers and other commands that don't end by themselves, set background" in bash
+    assert "For long builds and tests, set a long enough timeout." in bash
     assert "&" not in bash
     assert "don't add & or nohup" in json.dumps(next(t for t in yes.tools if t["name"] == "bash")["input_schema"])
 
@@ -1895,6 +1912,48 @@ def test_output_cap_without_a_tool_call_continues_twice_then_stops(ws):
     assert len(client.requests) == 3
 
 
+def test_job_status_checks_bypass_the_judge_only_in_the_exact_forms():
+    approver = Approver(interactive=False, use_judge=True)
+    judged = []
+
+    def judge(kind, command):
+        judged.append(command)
+        return "deny", "needs approval"
+
+    approver.judge = judge
+    other = [
+        "while kill -0 1; do rm x; done",
+        "while kill -0 1 2>/dev/null; do sleep 5; rm x; done",
+        "while kill -0 1 2>/dev/null; do sleep 5; done; rm x",
+        "while kill -0 1 2>/dev/null; do sleep .5; done",
+        "while kill -0 1 2>/tmp/output; do sleep 5; done",
+        "kill -0 -42",
+        "kill -0 1 2",
+        "kill -0 1\n",
+    ]
+    assert all(not approver.ok("bash", command) for command in other)
+    assert judged == other
+    assert approver.ok("bash", "while kill -0 42 2>/dev/null; do sleep 5; done")
+    assert approver.ok("bash", "while kill -0 57 2>/dev/null; do sleep 12; done")
+    assert approver.ok("bash", "kill -0 42")
+    assert judged == other
+
+
+def test_background_job_points_to_the_read_tool_and_its_own_stop(ws, monkeypatch):
+    from types import SimpleNamespace
+
+    import mini.tools as mt
+
+    log = ws / "job.log"
+    monkeypatch.setattr(mt, "WINDOWS", False)
+    monkeypatch.setattr(mt, "spawn", lambda *a, **k: (SimpleNamespace(pid=42), log))
+    monkeypatch.setattr(mt, "reap", lambda proc: None)
+    monkeypatch.setattr(mt, "JOBS", [])
+    result = mt.start_job("serve", ws)
+    assert result.endswith("Check the log with the read tool. Stop it with kill -- -42.")
+    assert f"output in {log}" in result
+
+
 @pytest.mark.skipif(os.name == "nt", reason="POSIX: Windows says it can't")
 def test_background_job_returns_at_once_and_outlives_the_call(ws, tmp_path):
     import time
@@ -1910,7 +1969,7 @@ def test_background_job_returns_at_once_and_outlives_the_call(ws, tmp_path):
         time.sleep(0.05)
     assert (ws / "out.txt").read_text() == "done\n" and log.read_text().strip() == "[exit 0]"
     assert gone(pid)  # reaped too: a zombie would still answer kill -0
-    assert "[exit 0]" in LocalTools(str(ws), Approver(interactive=False)).bash(f"tail {log}")  # job logs read freely
+    assert "[exit 0]" in LocalTools(str(ws), Approver(interactive=False)).read(str(log))  # job logs read freely
     assert re.fullmatch(r"\d{8}-\d{6}-[0-9a-f]{12}\.log", log.name)
     (tmp_path / "outside.txt").write_text("private\n")
     (log.parent / "link.log").symlink_to(tmp_path / "outside.txt")

@@ -47,25 +47,44 @@ def to_input(messages) -> list[dict]:
     return out
 
 
-def to_tool(t) -> dict:
+def strict_schema(schema, nullable=False) -> dict:
+    schema = dict(schema)
+    kind = schema["type"]
+    kinds = [kind] if isinstance(kind, str) else kind
+    if "object" in kinds:
+        props, required = schema.get("properties", {}), schema.get("required", [])
+        schema["properties"] = {name: strict_schema(prop, name not in required) for name, prop in props.items()}
+        schema["required"], schema["additionalProperties"] = list(props), False
+    if "array" in kinds:
+        schema["items"] = strict_schema(schema["items"])
+    if nullable:
+        if "null" not in kinds:
+            schema["type"] = [*kinds, "null"]
+        if "enum" in schema and None not in schema["enum"]:
+            schema["enum"] = [*schema["enum"], None]
+    return schema
+
+
+def to_tool(t, strict_tools=False) -> dict:
     if t.get("type", "").startswith("web_search"):
         return {"type": "web_search"}
-    # not strict: strict schemas must list every property as required, and mini's have optional ones
+    strict = strict_tools and t.get("strict") is True
+    params = t["input_schema"]
     return {"type": "function", "name": t["name"], "description": t.get("description", ""),
-            "parameters": t["input_schema"], "strict": False}
+            "parameters": strict_schema(params) if strict else params, "strict": strict}
 
 
-def to_body(kw, summaries=True) -> dict:
+def to_body(kw, summaries=True, strict_tools=False) -> dict:
     system = kw["system"] if isinstance(kw["system"], str) else "\n\n".join(b["text"] for b in kw["system"])
     reasoning = {**({"summary": "auto"} if summaries else {}),
                  **({"effort": kw["output_config"]["effort"]} if "output_config" in kw else {})}
     return {"model": kw["model"], "instructions": system, "input": to_input(kw["messages"]),
-            "tools": [to_tool(t) for t in kw.get("tools", [])], "max_output_tokens": kw["max_tokens"],
+            "tools": [to_tool(t, strict_tools) for t in kw.get("tools", [])], "max_output_tokens": kw["max_tokens"],
             "reasoning": reasoning, "include": ["reasoning.encrypted_content"], "store": False, "stream": True,
             **kw.get("extra_body", {})}  # models.json's "body", as the Anthropic SDK sends it
 
 
-def to_message(r, model) -> BetaMessage:
+def to_message(r, model, strict_names=()) -> BetaMessage:
     blocks = []
     for it in r.get("output") or []:
         if it.get("type") == "message":
@@ -76,8 +95,11 @@ def to_message(r, model) -> BetaMessage:
                 args = json.loads(it.get("arguments") or "{}")
             except ValueError:  # cut off mid-call: the loop answers it with an error
                 args = {}
-            blocks.append({"type": "tool_use", "id": it["call_id"], "name": it["name"], "item": it,
-                           "input": args if isinstance(args, dict) else {}})
+            if not isinstance(args, dict):
+                args = {}
+            if it["name"] in strict_names:
+                args = {k: v for k, v in args.items() if v is not None}
+            blocks.append({"type": "tool_use", "id": it["call_id"], "name": it["name"], "item": it, "input": args})
         else:  # reasoning, a web search, anything else: opaque to mini, kept to send back
             blocks.append({"type": "thinking", "signature": "", "item": it,
                            "thinking": "\n\n".join(s.get("text", "") for s in it.get("summary") or [])})
@@ -124,7 +146,10 @@ class Stream:
         self.client, self.kw, self.final = client, kw, None
 
     def __enter__(self):
-        self.r = self.client.send(to_body(self.kw, self.client.summaries))
+        body = to_body(self.kw, self.client.summaries, self.client.strict_tools)
+        self.strict_names = {t["name"] for t in (body.get("tools") or [])
+                             if t.get("type") == "function" and t.get("strict") is True}
+        self.r = self.client.send(body)
         return self
 
     def __exit__(self, *exc):
@@ -181,7 +206,7 @@ class Stream:
     def get_final_message(self):
         if self.final and not self.final.get("output"):
             self.final["output"] = [e["item"] for e in sorted(self.items, key=lambda e: e["output_index"])]
-        return self.final and to_message(self.final, self.kw["model"])
+        return self.final and to_message(self.final, self.kw["model"], self.strict_names)
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -198,6 +223,7 @@ class Client:
 
     def __init__(self, base_url, api_key=None):  # no key: a local server that needs none
         self.base_url, self.api_key = base_url.rstrip("/"), api_key
+        self.strict_tools = self.base_url == "https://api.openai.com/v1"
         self.summaries = True  # reasoning summaries; OpenAI refuses them to an organization it hasn't verified
         self.beta = SimpleNamespace(messages=self)
 

@@ -4,13 +4,14 @@ import json
 import threading
 import urllib.error
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from types import SimpleNamespace
 
 import pytest
 
 from mini import loop, responses
 from mini.loop import Agent
 from mini.session import Session
-from mini.tools import Approver
+from mini.tools import Approver, schema
 
 from fake import QuietUI
 from test_mini import ws  # noqa: F401  (the fixture)
@@ -100,7 +101,8 @@ def gpt(ws, http, script, session=None):
 
 def test_tool_loop_sends_items_back_verbatim_and_is_append_only(ws, http):
     (ws / "a.txt").write_text("hello\n")
-    first = [reasoning("enc1"), msg("Reading it.", "commentary"), call("read", {"path": "a.txt"})]
+    first = [reasoning("enc1"), msg("Reading it.", "commentary"),
+             call("read", {"path": "a.txt", "offset": None, "limit": None})]
     agent, _ = gpt(ws, http, [sse(*first), sse(reasoning("enc2"), msg("done"))])
     assert agent.turn("read a.txt") == "end_turn"
     b0, b1 = http["bodies"]
@@ -110,7 +112,7 @@ def test_tool_loop_sends_items_back_verbatim_and_is_append_only(ws, http):
     assert b0["reasoning"] == {"summary": "auto", "effort": "high"}
     assert b0["input"] == [{"role": "user", "content": "read a.txt"}]
     tools = {t.get("name", t["type"]): t for t in b0["tools"]}
-    assert tools["read"]["type"] == "function" and tools["read"]["strict"] is False
+    assert tools["read"]["type"] == "function"
     assert tools["read"]["parameters"]["properties"]["path"] and tools["web_search"] == {"type": "web_search"}
     # the reply's items go back exactly as returned (encrypted reasoning, phase, ids), then the result
     assert b1["input"][1:4] == first
@@ -118,7 +120,63 @@ def test_tool_loop_sends_items_back_verbatim_and_is_append_only(ws, http):
     assert "hello" in b1["input"][4]["output"]
     assert b1["input"][:1] == b0["input"] and b1["instructions"] == b0["instructions"] and b1["tools"] == b0["tools"]
     assert [b["type"] for b in agent.messages[1]["content"]] == ["thinking", "text", "tool_use"]
+    assert agent.messages[1]["content"][2]["input"] == {"path": "a.txt"}
     assert agent.final_text() == "done"
+
+
+def test_only_openai_sends_mini_functions_with_strict_schemas(ws, http, monkeypatch):
+    monkeypatch.delenv("MINI_NO_TASK", raising=False)
+    mcp = {"name": "mcp_example", "description": "An MCP tool", "input_schema": {
+        "type": "object", "properties": {"value": {"type": ["string", "null"]}}, "required": ["value"]}}
+    hub = SimpleNamespace(schemas=[mcp], errors=[])
+    http["script"] = [sse(msg("done"))] * 3
+    for model, patch, strict in [
+        ("grok-4.7", {}, False),
+        (MODEL, {"base_url": "https://proxy.example/v1", "api": "responses"}, False),
+        (MODEL, {}, True),
+    ]:
+        with monkeypatch.context() as env:
+            env.setenv("XAI_API_KEY", "sk-grok")
+            if patch:
+                env.setitem(loop.MODELS, model, {**loop.MODELS.get(model, {}), **patch})
+            ui = QuietUI()
+            agent = Agent(str(ws), Session.create(str(ws)), ui, Approver(auto=True), model=model, hub=hub)
+            assert agent.turn("hi") == "end_turn", ui.warnings
+        sent = {t["name"]: t for t in http["bodies"][-1]["tools"] if t["type"] == "function"}
+        originals = {t["name"]: t["input_schema"] for t in agent.tools if t.get("strict")}
+        assert set(originals) == {"read", "write", "edit", "bash", "find", "task", "ask_user", "goal_done"}
+        assert set(sent) == set(originals) | {"mcp_example"}
+        assert sent["mcp_example"] == {"type": "function", "name": mcp["name"], "description": mcp["description"],
+                                       "parameters": mcp["input_schema"], "strict": False}
+        for name, original in originals.items():
+            wired = sent[name]
+            assert wired["strict"] is strict
+            if not strict:
+                assert wired["parameters"] == original
+                continue
+            assert wired["parameters"]["required"] == list(original["properties"])
+            assert wired["parameters"]["additionalProperties"] is False
+            for key, prop in original["properties"].items():
+                expected = prop if key in original["required"] else {**prop, "type": [prop["type"], "null"]}
+                assert wired["parameters"]["properties"][key] == expected
+
+
+def test_strict_schema_handles_nested_objects_and_nullable_enums(http):
+    original = {"name": "nested", **schema({"rows": {"type": "array", "items": {
+        "type": "object", "properties": {"mode": {"type": "string", "enum": ["on", "off"]}}}}}, [])}
+    before = json.dumps(original)
+    http["script"] = [sse(msg("done"))]
+    client = responses.Client("https://api.openai.com/v1", "sk-openai")
+    client.create(system="", model=MODEL, messages=[], max_tokens=1, tools=[original])
+    (wired,) = http["bodies"][0]["tools"]
+    assert wired["strict"] is True
+    assert wired["parameters"] == {
+        "type": "object", "required": ["rows"], "additionalProperties": False,
+        "properties": {"rows": {"type": ["array", "null"], "items": {
+            "type": "object", "required": ["mode"], "additionalProperties": False,
+            "properties": {"mode": {"type": ["string", "null"], "enum": ["on", "off", None]}}}}},
+    }
+    assert json.dumps(original) == before
 
 
 def test_resume_replays_the_items_from_the_session_file(ws, http):

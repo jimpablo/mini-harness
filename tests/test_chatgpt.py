@@ -218,6 +218,9 @@ def test_requests_on_the_plan_take_the_token_and_the_body_this_route_accepts(ws,
     assert "system" not in roles and "developer" in roles  # this route refuses system items
     assert agent.unpriced and agent.cost == 0  # the plan, never the API's prices for the same model
     assert agent.compact_at() == 250_000 and any(t.get("type") == "web_search" for t in body["tools"])
+    read = next(t for t in body["tools"] if t.get("name") == "read")
+    assert read["strict"] is True and read["parameters"]["required"] == ["path", "offset", "limit"]
+    assert read["parameters"]["properties"]["offset"]["type"] == ["integer", "null"]
     limit = b'{"error": {"code": "subscription_sharing_usage_limit_exceeded", "message": "Usage limit reached"}}'
     http["script"] = [urllib.error.HTTPError("u", 429, "limit", {}, io.BytesIO(limit))]
     assert agent.turn("again") == "error" and len(http["bodies"]) == 2  # no waiting: the limit won't clear in minutes

@@ -182,7 +182,7 @@ def start_job(command: str, cwd, job_owner=None) -> str:
     JOBS.append(proc)
     reap(proc)
     return (f"Started in the background: pid {proc.pid}, output in {log} (it ends with [exit N] when the job is done). "
-            f"Check it with tail {log} or kill -0 {proc.pid}; stop it with kill -- -{proc.pid}.")
+            f"Check the log with the read tool. Stop it with kill -- -{proc.pid}.")
 
 
 def still_running(earlier) -> str:
@@ -314,8 +314,9 @@ class Approver:
         return "yes" if self.auto else "judge" if self.use_judge else "ask"
 
     def pre_approved(self, command: str, private=False) -> bool:
-        if self.SHELL & set(command):
-            return False
+        job_check = re.fullmatch(r"kill -0 [0-9]+|while kill -0 [0-9]+ 2>/dev/null; do sleep [0-9]+; done", command)
+        if job_check or self.SHELL & set(command):
+            return bool(job_check)
         try:
             words = shlex.split(command)
         except ValueError:
@@ -340,8 +341,8 @@ class Approver:
             if verdict != "ask":
                 return verdict == "allow"
         if not self.interactive:
-            self.reason += (" Nobody can approve it in this run, so it was denied. Don't get the same effect another way; "
-                            "if the task needs it, say so in your final answer (the user can rerun with --allow).")
+            self.reason += (" Nobody can approve it in this run, so it was denied. Don't get the same effect another way. "
+                            "Carry on with the rest of the task; if it needs this, say so in your final answer (the user can rerun with --allow).")
             return False
         if self.ask(kind, detail):
             return True
@@ -493,7 +494,7 @@ class LocalTools:
         lines = data.decode("utf-8", errors="replace").splitlines()
         start, shown, size = max(offset, 1), [], 0
         for i, line in enumerate(lines[start - 1:start - 1 + max(limit, 1)], start):
-            numbered = f"{i:>5}\t{line}"
+            numbered = f"{i}\t{line}"
             if shown and size + len(numbered) > MAX_OUT - 200:  # page here, never let the output cap cut the middle
                 break
             shown.append(numbered)
@@ -563,7 +564,11 @@ class LocalTools:
 
     def find(self, name: str = "*", contains: str = "", path: str = ".") -> str:
         """Search with no shell. Asks only outside the project; skips dot-folders, dependency folders and secrets."""
-        root, rx, hits, size = self._path(path), re.compile(contains) if contains else None, [], 0  # bad regex: re.error
+        root, hits, size, note = self._path(path), [], 0, ""
+        try:
+            rx = re.compile(contains) if contains else None
+        except re.error as e:
+            rx, note = re.compile(re.escape(contains)), f"\n[Invalid regex ({e.msg[:100]}), searched literally]"
         if "/" in name or not root.exists():
             raise ToolError("`name` matches file names only; put the folder in `path`." if "/" in name else "No such path.")
         if self._private(root) and not self.approver.ok("find", f"{root} · name {name} · contains {contains or '-'}",
@@ -589,8 +594,8 @@ class LocalTools:
                     hits, size = hits + new, size + sum(len(x) + 1 for x in new)
                 if len(hits) >= 500 or size > MAX_OUT - 200 or time.monotonic() > end:
                     return ("\n".join(hits[:500])[:MAX_OUT - 200]
-                            + "\n[stopped early (500 results, 30,000 characters or 30 s): narrow the search]")
-        return "\n".join(hits) or "[no matches]"
+                            + "\n[stopped early (500 results, 30,000 characters or 30 s): narrow the search]" + note)
+        return ("\n".join(hits) or "[no matches]") + note
 
     def bash(self, command: str, timeout: int = 120, background: bool = False) -> str:
         secret = any(self._secret(p) for p in self._words(command) or [])  # names a secret file: you decide
@@ -649,9 +654,10 @@ SCHEMAS = {
                        "30,000 characters is cut in the middle. " + ("A command still running at the timeout is killed. "
                        if WINDOWS else "A command still running at the timeout isn't killed: it goes on in the background "
                        "until it ends or mini exits, and you get its pid, the log file where its output continues, and "
-                       "its output so far. ") + "For servers, long builds and other long jobs, set background: the "
-                       "command starts detached, writes to a log file, and the call returns at once with the pid and "
-                       "the log's path. Output piped into tail, grep or less appears only when the command ends, so "
+                       "its output so far. ") + "For servers and other commands that don't end by themselves, set "
+                       "background: the command starts detached, writes to a log file, and the call returns at once "
+                       "with the pid and the log's path. For long builds and tests, set a long enough timeout. "
+                       "Output piped into tail, grep or less appears only when the command ends, so "
                        "to watch a long one, send its output to a file and read that. Commands other than plain reads "
                        "(ls, cat or head of project files, read-only git; no pipes or redirects) and rm or mv of files "
                        "you created with write go through approval.",
