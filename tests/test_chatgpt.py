@@ -353,10 +353,10 @@ def test_a_plan_session_keeps_its_cache_key_and_a_subagent_has_its_own(ws, http,
     assert (first["instructions"], first["tools"]) == (then["instructions"], then["tools"])
     assert then["input"][:len(first["input"])] == first["input"]
     keyed, _ = gpt(ws, http, [sse(msg("hi"))])
-    assert keyed.turn("hi") == "end_turn"  # an API key caches without either: nothing changes there
-    assert "prompt_cache_key" not in http["bodies"][-1] and "Session_id" not in http["headers"][-1]
-    keyed.cfg["body"] = None  # a models.json entry that clears its body: no fields, as before
-    assert keyed.extra() == {}
+    assert keyed.turn("hi") == "end_turn"  # an API key: the key in the body, without the plan's header
+    assert http["bodies"][-1]["prompt_cache_key"] == keyed.session.id and "Session_id" not in http["headers"][-1]
+    keyed.cfg["body"] = None  # a models.json entry that clears its body: still the session's ID
+    assert keyed.extra() == {"extra_body": {"prompt_cache_key": keyed.session.id}}
 
 
 def test_a_finished_item_without_its_place_is_never_put_in_a_guessed_one(ws, http):

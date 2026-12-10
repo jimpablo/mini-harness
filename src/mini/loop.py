@@ -306,10 +306,12 @@ class Agent:
 
     def extra(self) -> dict:
         """The model's "body" from models.json: request fields mini doesn't know, sent as written, such as
-        OpenRouter's choice of host. Where they name a field mini sets, they win. On a ChatGPT plan the session's ID also
-        goes as prompt_cache_key, and as a header (chatgpt.py): without them that route sent each request of a session
-        to a different cache, so most of its input went uncached. On an API key the cache holds without either."""
-        body = {**({"prompt_cache_key": self.session.id} if self.cfg.get("auth") == "chatgpt" else {}),
+        OpenRouter's choice of host. Where they name a field mini sets, they win. On the Responses API the session's ID
+        also goes as prompt_cache_key, so its requests reach a server that cached its start: without it, a ChatGPT plan
+        and Meta's API sent many of a session's requests to a cold cache, which bills the whole conversation again. A
+        subagent has its own. The plan also takes it as a header (chatgpt.py); a server that refuses it gets requests
+        without it (responses.py)."""
+        body = {**({"prompt_cache_key": self.session.id} if self.cfg.get("api") == "responses" else {}),
                 **(self.cfg.get("body") or {})}
         return {"extra_body": body} if body else {}
 

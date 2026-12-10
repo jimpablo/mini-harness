@@ -225,6 +225,7 @@ class Client:
         self.base_url, self.api_key = base_url.rstrip("/"), api_key
         self.strict_tools = self.base_url == "https://api.openai.com/v1"
         self.summaries = True  # reasoning summaries; OpenAI refuses them to an organization it hasn't verified
+        self.cache_key = True  # prompt_cache_key; a strict server refuses a field it doesn't know
         self.beta = SimpleNamespace(messages=self)
 
     def stream(self, **kw):
@@ -248,6 +249,8 @@ class Client:
         passed its 4M tokens a minute in 2 minutes, and 2 + 8 s ended 3 of the 4 mini ones). Out of credit is a 429
         too, and so is a ChatGPT plan's usage limit: waiting fixes neither."""
         tries, waited = 0, 0.0
+        if not self.cache_key:
+            body.pop("prompt_cache_key", None)
         while True:
             req = urllib.request.Request(self.base_url + self.path, json.dumps(body).encode(), {
                 "Content-Type": "application/json", **({"Authorization": f"Bearer {self.api_key}"} if self.api_key else {}),
@@ -259,6 +262,9 @@ class Client:
                 if e.code == 400 and "summar" in detail.lower() and body.get("reasoning", {}).pop("summary", None):
                     self.summaries = False  # this request and the rest go without; the reasoning itself still returns
                     return self.send(body)  # with the retries it had: the summary can be dropped only once
+                if e.code == 400 and "prompt_cache_key" in detail and body.pop("prompt_cache_key", None):
+                    self.cache_key = False  # as for summaries: this request and the rest go without
+                    return self.send(body)
                 limited = e.code == 429 and not any(w in detail for w in ("insufficient_quota", "subscription_sharing_usage_limit_exceeded"))
                 if not (limited and waited < 300 or e.code >= 500 and tries < 2):
                     raise RuntimeError(f"HTTP {e.code} from {self.base_url}: {detail}") from None
