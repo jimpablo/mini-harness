@@ -439,16 +439,20 @@ def test_an_api_key_session_sends_its_cache_key_unless_the_server_refuses_it(ws,
     assert sent[0]["prompt_cache_key"] == strict.session.id  # refused once, then never sent again
     assert "prompt_cache_key" not in sent[1] and "prompt_cache_key" not in sent[2]
     assert sent[1]["input"] == sent[0]["input"]  # the same request, only without the field
-    other, ui = gpt(ws, http, [refused(400, b"context too long"), sse(msg("fine"))])
-    assert other.turn("hi") == "error" and "context too long" in ui.warnings[-1]  # not about the key: no retry,
-    assert other.turn("shorter") == "end_turn"  # and the next request still carries it
-    assert [b.get("prompt_cache_key") for b in http["bodies"][4:]] == [other.session.id] * 2
-    cfg = other.cfg
-    other.cfg = {**cfg, "body": {"prompt_cache_key": None}}  # for a server that refuses it without naming it
-    assert other.extra() == {}
-    # the route mini really sends on: --api alone doesn't make Claude or a plan another route
-    for route, keyed in (({"api": "chat"}, False), ({"api": "messages"}, False), ({"auth": "chatgpt", "api": "chat"}, True)):
-        other.cfg = {**cfg, "api": None, **route}
+    # an error that names it only by echoing the request: one try without it, then the key stays
+    echoed = b"input too long: {'prompt_cache_key': 'x', 'input': []}"
+    other, ui = gpt(ws, http, [refused(400, b"context too long"), refused(422, echoed), refused(422, echoed),
+                               sse(msg("fine"))])
+    assert other.turn("hi") == "error" and "context too long" in ui.warnings[-1]  # not about the key: no retry
+    assert other.turn("long") == "error" and other.turn("shorter") == "end_turn"
+    assert [b.get("prompt_cache_key") for b in http["bodies"][4:]] == [other.session.id] * 2 + [None, other.session.id]
+    cfg, client = other.cfg, other.client
+    other.cfg = {**cfg, "body": {"prompt_cache_key": None, "reasoning": None}}  # for a server that refuses it unnamed;
+    assert other.extra() == {"extra_body": {"reasoning": None}}  # any other null is sent as written
+    # the client it really sends with, whatever --api says: Claude's SDK and Chat Completions don't get it
+    other.cfg = cfg
+    for c, keyed in ((loop.chat.Client("http://x/v1", "k"), False), (loop.chatgpt.Client(loop.chatgpt.RESOURCE), True),
+                     (SimpleNamespace(), False)):
+        other.client = c
         assert ("prompt_cache_key" in other.extra().get("extra_body", {})) == keyed
-    other.cfg = {k: v for k, v in cfg.items() if k != "base_url"}  # no base_url: the Anthropic SDK, whatever --api says
-    assert other.extra() == {}
+    other.client = client

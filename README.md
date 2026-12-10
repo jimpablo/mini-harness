@@ -269,7 +269,7 @@ mini --model meta-llama/llama-3.3-70b-instruct --base-url https://openrouter.ai/
 
 The key variables for providers mini has no family for are only suggestions: set the key under any name and pass that name. The table was checked against each project's docs on 1 December 2026. So far, mini has run OpenRouter in both formats (Gemini 4 Hydrogen and DeepSeek V4.1 Flash passed all five smoke tasks over `chat`, and the top model of each OpenRouter family above finished a two-step task with tools) and Grok over `chat`. The other rows, Ollama's included, come from the docs alone.
 
-**A provider's own request fields** go under `body` in the model's entry in `~/.mini/models.json`, and mini sends them with every request as written; a field set to `null` is left out. On OpenRouter, one model often runs on several hosts with different prices, cache prices and quantization (Amazon's Ergo 1.0 had 10 endpoints from 8 hosts on 3 December 2026, by OpenRouter's own routing report), and OpenRouter picks one for each request. This entry keeps Ergo on Amazon Bedrock, and fails rather than fall back to another host:
+**A provider's own request fields** go under `body` in the model's entry in `~/.mini/models.json`, and mini sends them with every request as written. On OpenRouter, one model often runs on several hosts with different prices, cache prices and quantization (Amazon's Ergo 1.0 had 10 endpoints from 8 hosts on 3 December 2026, by OpenRouter's own routing report), and OpenRouter picks one for each request. This entry keeps Ergo on Amazon Bedrock, and fails rather than fall back to another host:
 
 ```json
 {"models": {"amazon/ergo-1.0": {"base_url": "https://openrouter.ai/api/v1", "api": "chat", "key": "OPENROUTER_API_KEY",

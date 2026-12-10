@@ -263,9 +263,13 @@ class Client:
                     self.summaries = False  # this request and the rest go without; the reasoning itself still returns
                     return self.send(body)  # with the retries it had: the summary can be dropped only once
                 if (e.code in (400, 422) and "prompt_cache_key" in detail and self.path == "/responses"
-                        and body.pop("prompt_cache_key", None)):  # a strict server names a field it doesn't know
-                    self.cache_key = False  # as for summaries: this request and the rest go without
-                    return self.send(body)
+                        and "prompt_cache_key" in body):  # a strict server names a field it doesn't know
+                    self.cache_key = False  # this request and the rest go without, if that was the problem: an
+                    try:  # error that only echoes the request names the field too
+                        return self.send({k: v for k, v in body.items() if k != "prompt_cache_key"})
+                    except Exception:
+                        self.cache_key = True
+                        raise
                 limited = e.code == 429 and not any(w in detail for w in ("insufficient_quota", "subscription_sharing_usage_limit_exceeded"))
                 if not (limited and waited < 300 or e.code >= 500 and tries < 2):
                     raise RuntimeError(f"HTTP {e.code} from {self.base_url}: {detail}") from None
