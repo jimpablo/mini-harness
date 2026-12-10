@@ -426,18 +426,29 @@ def test_a_models_json_body_is_added_to_the_request(ws, http, monkeypatch):
 
 def test_an_api_key_session_sends_its_cache_key_unless_the_server_refuses_it(ws, http):
     # Without prompt_cache_key, Meta's API sent many of a session's requests to a cold cache, billed in full again
-    refused = urllib.error.HTTPError("u", 400, "bad", {}, io.BytesIO(
-        b'{"error": {"message": "Unrecognized request argument supplied: prompt_cache_key"}}'))
+    def refused(code, message):
+        return urllib.error.HTTPError("u", code, "bad", {}, io.BytesIO(b'{"error": {"message": "%s"}}' % message))
     agent, _ = gpt(ws, http, [sse(msg("hi"))])
     assert agent.turn("hi") == "end_turn"
     assert http["bodies"][0]["prompt_cache_key"] == agent.session.id and "Session_id" not in http["headers"][0]
-    strict, _ = gpt(ws, http, [refused, sse(msg("one")), sse(msg("two"))])
+    # pydantic's 422 names the field it forbids
+    strict, _ = gpt(ws, http, [refused(422, b"body.prompt_cache_key: Extra inputs are not permitted"),
+                               sse(msg("one")), sse(msg("two"))])
     assert strict.turn("hi") == "end_turn" and strict.turn("again") == "end_turn"
     sent = http["bodies"][1:]
     assert sent[0]["prompt_cache_key"] == strict.session.id  # refused once, then never sent again
     assert "prompt_cache_key" not in sent[1] and "prompt_cache_key" not in sent[2]
     assert sent[1]["input"] == sent[0]["input"]  # the same request, only without the field
-    strict.cfg = {**strict.cfg, "api": "chat"}  # Chat Completions and the Messages API don't get it
-    assert "prompt_cache_key" not in strict.extra().get("extra_body", {})
-    strict.cfg = {**strict.cfg, "api": "messages"}
-    assert strict.extra() == {}
+    other, ui = gpt(ws, http, [refused(400, b"context too long"), sse(msg("fine"))])
+    assert other.turn("hi") == "error" and "context too long" in ui.warnings[-1]  # not about the key: no retry,
+    assert other.turn("shorter") == "end_turn"  # and the next request still carries it
+    assert [b.get("prompt_cache_key") for b in http["bodies"][4:]] == [other.session.id] * 2
+    cfg = other.cfg
+    other.cfg = {**cfg, "body": {"prompt_cache_key": None}}  # for a server that refuses it without naming it
+    assert other.extra() == {}
+    # the route mini really sends on: --api alone doesn't make Claude or a plan another route
+    for route, keyed in (({"api": "chat"}, False), ({"api": "messages"}, False), ({"auth": "chatgpt", "api": "chat"}, True)):
+        other.cfg = {**cfg, "api": None, **route}
+        assert ("prompt_cache_key" in other.extra().get("extra_body", {})) == keyed
+    other.cfg = {k: v for k, v in cfg.items() if k != "base_url"}  # no base_url: the Anthropic SDK, whatever --api says
+    assert other.extra() == {}

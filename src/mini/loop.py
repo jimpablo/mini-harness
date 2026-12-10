@@ -306,13 +306,15 @@ class Agent:
 
     def extra(self) -> dict:
         """The model's "body" from models.json: request fields mini doesn't know, sent as written, such as
-        OpenRouter's choice of host. Where they name a field mini sets, they win. On the Responses API the session's ID
-        also goes as prompt_cache_key, so its requests reach a server that cached its start: without it, a ChatGPT plan
-        and Meta's API sent many of a session's requests to a cold cache, which bills the whole conversation again. A
-        subagent has its own. The plan also takes it as a header (chatgpt.py); a server that refuses it gets requests
-        without it (responses.py)."""
-        body = {**({"prompt_cache_key": self.session.id} if self.cfg.get("api") == "responses" else {}),
-                **(self.cfg.get("body") or {})}
+        OpenRouter's choice of host. Where they name a field mini sets, they win, and null leaves it out. On the
+        Responses API the session's ID also goes as prompt_cache_key, so its requests reach a server that cached its
+        start: without it, a ChatGPT plan and Meta's API sent many of a session's requests to a cold cache, which bills
+        the whole conversation again. A subagent has its own. The plan also takes it as a header (chatgpt.py); a server
+        that refuses it by name gets requests without it (responses.py)."""
+        cfg = self.cfg  # the same test as model_client(): the route mini really sends on, whatever --api says
+        keyed = "base_url" in cfg and (cfg.get("auth") == "chatgpt" or cfg.get("api") == "responses")
+        body = {**({"prompt_cache_key": self.session.id} if keyed else {}), **(cfg.get("body") or {})}
+        body = {k: v for k, v in body.items() if v is not None}
         return {"extra_body": body} if body else {}
 
     def call(self, paused=()):

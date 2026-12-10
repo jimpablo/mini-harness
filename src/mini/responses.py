@@ -262,7 +262,8 @@ class Client:
                 if e.code == 400 and "summar" in detail.lower() and body.get("reasoning", {}).pop("summary", None):
                     self.summaries = False  # this request and the rest go without; the reasoning itself still returns
                     return self.send(body)  # with the retries it had: the summary can be dropped only once
-                if e.code == 400 and "prompt_cache_key" in detail and body.pop("prompt_cache_key", None):
+                if (e.code in (400, 422) and "prompt_cache_key" in detail and self.path == "/responses"
+                        and body.pop("prompt_cache_key", None)):  # a strict server names a field it doesn't know
                     self.cache_key = False  # as for summaries: this request and the rest go without
                     return self.send(body)
                 limited = e.code == 429 and not any(w in detail for w in ("insufficient_quota", "subscription_sharing_usage_limit_exceeded"))
