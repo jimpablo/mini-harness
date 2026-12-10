@@ -571,7 +571,7 @@ class LocalTools:
 
     def find(self, name: str = "*", contains: str = "", path: str = ".") -> str:
         """Search with no shell. Asks only outside the project; skips dot-folders, dependency folders and secrets."""
-        root, hits, size, note = self._path(path), [], 0, ""
+        root, hits, size, note, long = self._path(path), [], 0, "", 0
         try:
             rx = re.compile(contains) if contains else None
         except re.error as e:
@@ -596,12 +596,18 @@ class LocalTools:
                 except (OSError, RuntimeError):  # unreadable, or a link loop (3.12 raises RuntimeError): skip it
                     continue
                 if not rx or "\0" not in text[:8000]:  # skip binaries
-                    new = [f"{shown}:{i}: {x[:300]}" for i, x in enumerate(text.splitlines(), 1)
-                           if rx.search(x)] if rx else [shown]
+                    # Python's re backtracks: `a.*=.*b` on a 2 MB minified line runs for hours holding the GIL, so
+                    # neither the 30 s limit nor Ctrl-C stops it. A hit there shows 300 characters that say nothing.
+                    lines = text.splitlines() if rx else []
+                    long += sum(len(x) > 10_000 for x in lines)
+                    new = [f"{shown}:{i}: {x[:300]}" for i, x in enumerate(lines, 1)
+                           if len(x) <= 10_000 and rx.search(x)] if rx else [shown]
                     hits, size = hits + new, size + sum(len(x) + 1 for x in new)
                 if len(hits) >= 500 or size > MAX_OUT - 200 or time.monotonic() > end:
+                    note += f"\n[{long} lines over 10,000 characters (minified code?) not searched]" if long else ""
                     return ("\n".join(hits[:500])[:MAX_OUT - 200]
                             + "\n[stopped early (500 results, 30,000 characters or 30 s): narrow the search]" + note)
+        note += f"\n[{long} lines over 10,000 characters (minified code?) not searched]" if long else ""
         return ("\n".join(hits) or "[no matches]") + note
 
     def bash(self, command: str, timeout: int = 120, background: bool = False) -> str:

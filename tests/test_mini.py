@@ -1568,6 +1568,20 @@ def test_find_searches_literally_if_the_regex_is_invalid(ws):
     assert t.find(contains="startsWith(").endswith(f"narrow the search]\n{note}")
 
 
+def test_find_does_not_regex_search_minified_lines(ws):
+    # `kind.*=.*"(read|...)"` on a 2 MB minified line held the GIL for over 40 minutes and froze every subagent
+    (ws / "app.js").write_text('const kind = "read";\n' + "x" * 10_001 + "TOKEN\n")
+    (ws / "bundle.js").write_text("var kind=1;" * 200_000 + '\nkind = "read"\n')
+    t = LocalTools(str(ws), Approver(interactive=False))
+    skipped = "[2 lines over 10,000 characters (minified code?) not searched]"
+    assert t.find(contains="TOKEN") == "[no matches]\n" + skipped
+    start = time.monotonic()
+    assert t.find(contains=r'kind.*=.*"(read|search|execute)"').splitlines() == [
+        'app.js:1: const kind = "read";', 'bundle.js:2: kind = "read"', skipped]
+    assert time.monotonic() - start < 5
+    assert t.find("*.js", "nothing here") == "[no matches]\n" + skipped
+
+
 def test_find_stops_at_500_results(ws):
     (ws / "big.txt").write_text("hit\n" * 600)
     out = LocalTools(str(ws), Approver(interactive=False)).find(contains="hit")
