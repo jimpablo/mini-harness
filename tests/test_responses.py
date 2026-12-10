@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from mini import loop, responses
+from mini import acp, loop, responses
 from mini.loop import Agent
 from mini.session import Session
 from mini.tools import Approver, schema
@@ -449,10 +449,15 @@ def test_an_api_key_session_sends_its_cache_key_unless_the_server_refuses_it(ws,
     cfg, client = other.cfg, other.client
     other.cfg = {**cfg, "body": {"prompt_cache_key": None, "reasoning": None}}  # for a server that refuses it unnamed;
     assert other.extra() == {"extra_body": {"reasoning": None}}  # any other null is sent as written
-    # the client it really sends with, whatever --api says: Claude's SDK and Chat Completions don't get it
-    other.cfg = cfg
-    for c, keyed in ((loop.chat.Client("http://x/v1", "k"), False), (loop.chatgpt.Client(loop.chatgpt.RESOURCE), True),
-                     (SimpleNamespace(), False)):
-        other.client = c
+    other.cfg = {**cfg, "body": {"reasoning": None}}  # and the summary fallback doesn't trip on it
+    http["script"] = [refused(400, b"unknown field prompt_cache_key in 'summarize X'"), sse(msg("ok"))]
+    assert other.turn("summarize X") == "end_turn" and "prompt_cache_key" not in http["bodies"][-1]
+    # the route model_client() sends on, whatever --api says: Claude's SDK and Chat Completions don't get it
+    for route, keyed in (({"api": "chat"}, False), ({"api": "messages"}, False), ({"auth": "chatgpt", "api": "chat"}, True)):
+        other.cfg = {**cfg, "api": None, **route}
         assert ("prompt_cache_key" in other.extra().get("extra_body", {})) == keyed
+    other.cfg = {k: v for k, v in cfg.items() if k != "base_url"}  # no base_url: the Anthropic SDK
+    assert other.extra() == {}
+    other.cfg, other.client = cfg, acp.Provider(cfg, None, Agent.model_client, None)  # an editor's: in another process
+    assert other.extra() == {"extra_body": {"prompt_cache_key": other.session.id}}
     other.client = client

@@ -311,8 +311,9 @@ class Agent:
         and Meta's API sent many of a session's requests to a cold cache, which bills the whole conversation again. A
         subagent has its own. The plan also takes it as a header (chatgpt.py); a server that refuses it by name gets
         requests without it (responses.py), and "prompt_cache_key": null leaves it out for one that doesn't name it."""
-        keyed = getattr(self.client, "path", None) == "/responses"  # the client it sends with, whatever --api says
-        body = {**({"prompt_cache_key": self.session.id} if keyed else {}), **(self.cfg.get("body") or {})}
+        cfg = self.cfg  # the same test as model_client(), which an editor's session runs in another process
+        keyed = "base_url" in cfg and (cfg.get("auth") == "chatgpt" or cfg.get("api") == "responses")
+        body = {**({"prompt_cache_key": self.session.id} if keyed else {}), **(cfg.get("body") or {})}
         if "prompt_cache_key" in body and body["prompt_cache_key"] is None:
             del body["prompt_cache_key"]
         return {"extra_body": body} if body else {}

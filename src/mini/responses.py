@@ -259,7 +259,7 @@ class Client:
                 return opener.open(req, timeout=600)
             except urllib.error.HTTPError as e:  # before OSError: it is one
                 detail = e.read().decode(errors="replace")[:2000]
-                if e.code == 400 and "summar" in detail.lower() and body.get("reasoning", {}).pop("summary", None):
+                if e.code == 400 and "summar" in detail.lower() and (body.get("reasoning") or {}).pop("summary", None):
                     self.summaries = False  # this request and the rest go without; the reasoning itself still returns
                     return self.send(body)  # with the retries it had: the summary can be dropped only once
                 if (e.code in (400, 422) and "prompt_cache_key" in detail and self.path == "/responses"
