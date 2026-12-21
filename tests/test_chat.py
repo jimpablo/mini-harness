@@ -190,3 +190,32 @@ def test_a_reasoning_only_reply_is_sent_back_whole_with_a_nudge(ws, http, monkey
     assert b1["messages"][:2] == b0["messages"]  # append-only
     assert b1["messages"][2:] == [{"role": "assistant", "reasoning_content": "Planning the tests.", "content": ""},  # as it came
                                   {"role": "user", "content": loop.SILENT}]
+
+
+def mistral(text: str) -> list[dict]:
+    return [{"type": "thinking", "thinking": [{"type": "text", "text": text}]}]
+
+
+def test_mistral_list_chunks_keep_the_answer_and_leave_the_thinking_out_of_the_request(ws, http, monkeypatch):
+    """Mistral 5 (2026-12-21): an empty string first, thinking as chunk lists, then one delta holding the end of the
+    thinking and the answer's first letter, then the rest as a string. The letter used to be dropped, and an answer
+    sent whole inside such a delta came out empty."""
+    (ws / "a.txt").write_text("hello\n")
+    call = {"tool_calls": [{"index": 0, "id": "call_1", "type": "function",
+                            "function": {"name": "read", "arguments": '{"path": "a.txt"}'}}]}
+    agent, ui = run(ws, http, monkeypatch, [
+        chunks({"role": "assistant", "content": ""}, {"content": mistral("I should ")},
+               {"content": mistral("read it.") + [{"type": "text", "text": "R"}]}, {"content": "eading."}, call,
+               finish="tool_calls"),
+        chunks({"content": mistral("Done.") + [{"type": "text", "text": "PING_OK"}]})])
+    assert agent.turn("read a.txt") == "end_turn" and agent.final_text() == "PING_OK"
+    b0, b1 = http["bodies"]
+    assert b1["messages"][:2] == b0["messages"][:2]  # append-only
+    assert b1["messages"][2] == {"role": "assistant", "content": "Reading.",
+                                 "tool_calls": [{"id": "call_1", "type": "function",
+                                                 "function": {"name": "read", "arguments": '{"path": "a.txt"}'}}]}
+    assert chat.THOUGHT not in json.dumps(b1)
+    assert [b["type"] for b in agent.messages[1]["content"]] == ["thinking", "text", "tool_use"]
+    assert agent.messages[1]["content"][0]["thinking"] == "I should read it."
+    assert "Reading." in "".join(ui.shown)  # shown as it streamed, the first letter included
+

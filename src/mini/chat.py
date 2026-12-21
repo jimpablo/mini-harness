@@ -6,6 +6,9 @@ together and kept whole under "item" on the reply's first block, and the next re
 tool calls with whatever the provider added to them (Gemini's thought signatures), reasoning fields included.
 Everything else is translated: tool results become "tool" messages, the harness's notes user text, since many local
 chat templates refuse a system message after the first one.
+Mistral's reasoning models stream content as a list of chunks in some deltas, thinking and then text, and one delta can
+hold the end of the thinking and the start of the answer. The text joins the reply's content; the thinking is shown and
+kept in the transcript but not sent back, as a reply whose thinking comes in another field is.
 """
 import copy
 import http.client
@@ -66,6 +69,20 @@ def to_body(kw) -> dict:
             **kw.get("extra_body", {})}  # models.json's "body", as the Anthropic SDK sends it
 
 
+THOUGHT = "_thinking"  # a list content's thinking, kept on the streamed reply but never sent back
+
+
+def chunk_text(chunks: list) -> tuple[str, str]:
+    """A list content's text and its thinking (Mistral: {"type": "thinking", "thinking": [{"type": "text", ...}]})."""
+    text, thought = [], []
+    for c in chunks:
+        if isinstance(c, dict) and c.get("type") == "text":
+            text.append(c.get("text") or "")
+        elif isinstance(c, dict) and c.get("type") == "thinking":
+            thought += [t.get("text") or "" for t in c.get("thinking") or [] if isinstance(t, dict)]
+    return "".join(text), "".join(thought)
+
+
 def merge(into: dict, delta: dict) -> dict:
     """Add one streamed delta: text grows, a list's items with an index merge by it, anything else is kept as first
     sent (ids, names, a thought signature)."""
@@ -73,7 +90,12 @@ def merge(into: dict, delta: dict) -> dict:
         old = into.get(k)
         if v is None:
             continue
-        if isinstance(v, str) and isinstance(old, str) and k in GROWS:
+        if k == "content" and isinstance(v, list):  # Mistral's chunks: the text grows the content, the thinking aside
+            text, thought = chunk_text(v)
+            into["content"] = (old if isinstance(old, str) else "") + text
+            if thought:
+                into[THOUGHT] = into.get(THOUGHT, "") + thought
+        elif isinstance(v, str) and isinstance(old, str) and k in GROWS:
             into[k] = old + v
         elif isinstance(v, dict) and isinstance(old, dict):
             merge(old, v)
@@ -92,10 +114,14 @@ def to_message(msg, finish, usage, model) -> BetaMessage:
         c.pop("index", None)
         c.setdefault("type", "function")
         c.setdefault("id", f"call_{secrets.token_hex(6)}")  # its result must name it
+    thought = msg.get(THOUGHT)
+    msg = {k: v for k, v in msg.items() if k != THOUGHT}
     msg = {**msg, "role": "assistant", **({} if msg.get("content") or calls else {"content": ""})}
     blocks = []
     if isinstance(msg.get("reasoning_content") or msg.get("reasoning"), str):
         blocks.append({"type": "thinking", "signature": "", "thinking": msg.get("reasoning_content") or msg["reasoning"]})
+    elif thought:
+        blocks.append({"type": "thinking", "signature": "", "thinking": thought})
     if msg.get("content") or msg.get("refusal"):
         blocks.append({"type": "text", "text": msg.get("content") or msg["refusal"]})
     for c in calls:
@@ -142,7 +168,15 @@ class Stream(responses.Stream):
                     d = ch.get("delta") or {}
                     merge(self.msg, d)
                     self.finish = ch.get("finish_reason") or self.finish
-                    if isinstance(d.get("content"), str) and d["content"]:
+                    if isinstance(d.get("content"), list):
+                        text, thought = chunk_text(d["content"])
+                        if thought:
+                            yield SimpleNamespace(type="content_block_delta", delta=SimpleNamespace(
+                                type="thinking_delta", thinking=thought))
+                        if text:
+                            yield SimpleNamespace(type="content_block_delta", delta=SimpleNamespace(type="text_delta",
+                                                                                                    text=text))
+                    elif isinstance(d.get("content"), str) and d["content"]:
                         yield SimpleNamespace(type="content_block_delta", delta=SimpleNamespace(type="text_delta",
                                                                                                 text=d["content"]))
                     elif isinstance(d.get("reasoning_content") or d.get("reasoning"), str):
